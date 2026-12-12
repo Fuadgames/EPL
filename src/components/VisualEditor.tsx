@@ -615,14 +615,6 @@ function Token({
 
   if (!def) return <span>{keyword}</span>;
 
-  const currentDrplBody = React.useMemo(() => {
-    if (keyword !== 'difrenopt') return '';
-    const allLines = fullCode.split('\n');
-    const { drplLines } = extractDifrenoptBlock(allLines, lineIndex + 1);
-    const cleaned = drplLines.map(l => (l.startsWith('  ') ? l.slice(2) : l)).join('\n').trim();
-    return cleaned || DRPL_TEMPLATES[0].drplCode;
-  }, [keyword, fullCode, lineIndex]);
-
   const handleSave = (e: React.MouseEvent) => {
     e.stopPropagation();
     const newStr = Object.entries(localSettings)
