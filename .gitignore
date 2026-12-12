@@ -5,6 +5,7 @@ node_modules/
 # Build output
 build/
 dist/
+target/
 coverage/
 out/
 release/
@@ -51,6 +52,8 @@ temp/
 *.sqlite
 *.sqlite3
 *.db
+.data/
+.vercel/
 
 # Private credentials and certificates
 credentials.json

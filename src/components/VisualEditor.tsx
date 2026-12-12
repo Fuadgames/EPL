@@ -9,6 +9,9 @@ import AppPreview from './AppPreview';
 import Gradient from './Gradient';
 import TwoDEditor from './TwoDEditor';
 import ThreeDEditor from './ThreeDEditor';
+import DifrenoptConfigModal from './DifrenoptConfigModal';
+import CustomSelect from './CustomSelect';
+import { extractDifrenoptBlock, upsertDifrenoptInCode, DRPL_TEMPLATES } from '@/src/lib/drpl-catalog';
 
 interface VisualEditorProps {
   code: string;
@@ -161,6 +164,8 @@ export default function VisualEditor({ code, onChange, entities = {} }: VisualEd
             }
           }}
           entities={entities}
+          fullCode={code}
+          onReplaceCode={onChange}
         />
       ))}
     </div>
@@ -181,11 +186,13 @@ interface VisualLineProps {
   onFocus: () => void;
   onBlur: () => void;
   entities: any;
+  fullCode: string;
+  onReplaceCode: (nextCode: string) => void;
 }
 
 function VisualLine({ 
   text, index, entityNames, isFocused, initialCursorPos,
-  onChange, onSplit, onMerge, onMoveFocus, onFocus, onBlur, entities
+  onChange, onSplit, onMerge, onMoveFocus, onFocus, onBlur, entities, fullCode, onReplaceCode
 }: VisualLineProps) {
   const isFrutigerAero = useStore(state => state.isFrutigerAero);
   const collabSessionId = useStore(state => state.collabSessionId);
@@ -308,6 +315,7 @@ function VisualLine({
           const selectedWord = suggestions[selectedIndex];
           const newValue = inputValue.slice(0, wordStart) + selectedWord + textAfterCursor;
           setInputValue(newValue);
+          onChange(newValue);
           setSuggestions([]);
           
           setTimeout(() => {
@@ -330,6 +338,7 @@ function VisualLine({
       const pos = inputRef.current?.selectionStart || 0;
       const newValue = inputValue.slice(0, pos) + '  ' + inputValue.slice(pos);
       setInputValue(newValue);
+      onChange(newValue);
       setTimeout(() => {
         if (inputRef.current) {
           inputRef.current.setSelectionRange(pos + 2, pos + 2);
@@ -398,7 +407,7 @@ function VisualLine({
   if (isEditing) {
     return (
       <div className="flex items-center gap-2 my-1 relative">
-        <span className={clsx("w-6 text-right select-none", isFrutigerAero ? "text-blue-800/60" : "text-zinc-600")}>{index + 1}</span>
+        <span className={clsx("w-6 text-right select-none", isFrutigerAero ? "text-blue-800/70" : "text-zinc-400")}>{index + 1}</span>
         <div className="flex-1 relative">
           <input
             ref={inputRef}
@@ -431,7 +440,7 @@ function VisualLine({
                     )}
                   >
                     <span className="font-mono">{s}</span>
-                    <span className={clsx("text-xs opacity-50 capitalize", isFrutigerAero ? "text-blue-800" : "")}>{def?.type || 'Entity'}</span>
+                    <span className={clsx("text-xs capitalize", isFrutigerAero ? "text-blue-800" : "text-zinc-400")}>{def?.type || 'Entity'}</span>
                   </div>
                 );
               })}
@@ -447,7 +456,7 @@ function VisualLine({
   
   return (
     <div className="flex items-start gap-2 my-1 min-h-[28px] group relative">
-      <span className={clsx("w-6 text-right select-none pt-1", isFrutigerAero ? "text-blue-800/60" : "text-zinc-600")}>{index + 1}</span>
+      <span className={clsx("w-6 text-right select-none pt-1", isFrutigerAero ? "text-blue-800/70" : "text-zinc-400")}>{index + 1}</span>
       <div 
         className={clsx(
           "flex-1 flex flex-wrap items-center gap-x-1 gap-y-2 py-1 px-2 rounded cursor-text min-h-[28px]",
@@ -459,7 +468,7 @@ function VisualLine({
         }}
       >
         {parts.length === 1 && !parts[0] ? (
-          <span className={clsx("italic opacity-50", isFrutigerAero ? "text-blue-800" : "text-zinc-600")}>Empty line... (click to edit)</span>
+          <span className={clsx("italic", isFrutigerAero ? "text-blue-800" : "text-zinc-400")}>Empty line... (click to edit)</span>
         ) : (
           parts.map((part, i) => {
             const mod = i % 4;
@@ -478,6 +487,9 @@ function VisualLine({
                   settingsStr={settingsStr} 
                   entityNames={entityNames}
                   entities={entities}
+                  lineIndex={index}
+                  fullCode={fullCode}
+                  onReplaceCode={onReplaceCode}
                   onUpdateSettings={(newSettings) => {
                     const newParts = [...parts];
                     newParts[i + 1] = newSettings;
@@ -519,18 +531,71 @@ function VisualLine({
   );
 }
 
-function Token({ keyword, settingsStr, entityNames, entities, onUpdateSettings }: { keyword: string, settingsStr: string | undefined, entityNames: string[], entities: any, onUpdateSettings: (s: string | undefined) => void, key?: React.Key }) {
+function Token({
+  keyword,
+  settingsStr,
+  entityNames,
+  entities,
+  lineIndex,
+  fullCode,
+  onReplaceCode,
+  onUpdateSettings
+}: {
+  keyword: string;
+  settingsStr: string | undefined;
+  entityNames: string[];
+  entities: any;
+  lineIndex: number;
+  fullCode: string;
+  onReplaceCode: (nextCode: string) => void;
+  onUpdateSettings: (s: string | undefined) => void;
+  key?: React.Key;
+}) {
   const [showPopover, setShowPopover] = useState(false);
   const [showHelpModal, setShowHelpModal] = useState(false);
+  const [showDrplStudio, setShowDrplStudio] = useState(false);
   const [editorMode, setEditorMode] = useState<'2d' | '3d' | 'position' | null>(null);
   const def = EPL_DICTIONARY[keyword];
   
-  // Parse settings string into object
+  const userUploadedFiles = useStore(state => state.userData?.uploadedFiles);
+  const projectFiles = useStore(state => state.projectFiles);
+
+  const availableFiles = React.useMemo(() => {
+    const merged = new Map<string, { name: string; url: string }>();
+    [...(userUploadedFiles || []), ...(projectFiles || [])].forEach(f => {
+      if (f?.name) merged.set(f.name, { name: f.name, url: f.url });
+    });
+    return Array.from(merged.values());
+  }, [userUploadedFiles, projectFiles]);
+
+  // Parse settings string into object (preserving '=' in URLs / expressions and ',' inside quotes)
   const settingsObj: Record<string, string> = {};
   if (settingsStr) {
-    settingsStr.split(',').forEach(pair => {
-      const [k, v] = pair.split('=');
-      if (k && v) settingsObj[k.trim()] = v.trim();
+    const pairs: string[] = [];
+    let cur = '';
+    let quote: string | null = null;
+    for (let idx = 0; idx < settingsStr.length; idx++) {
+      const c = settingsStr[idx];
+      if ((c === '"' || c === "'") && settingsStr[idx - 1] !== '\\') {
+        if (quote === c) quote = null;
+        else if (!quote) quote = c;
+        cur += c;
+      } else if (c === ',' && !quote) {
+        pairs.push(cur);
+        cur = '';
+      } else {
+        cur += c;
+      }
+    }
+    if (cur.trim()) pairs.push(cur);
+
+    pairs.forEach(pair => {
+      const eqIdx = pair.indexOf('=');
+      if (eqIdx !== -1) {
+        const k = pair.slice(0, eqIdx).trim();
+        const v = pair.slice(eqIdx + 1).trim();
+        if (k) settingsObj[k] = v;
+      }
     });
   }
 
@@ -539,6 +604,14 @@ function Token({ keyword, settingsStr, entityNames, entities, onUpdateSettings }
   useEffect(() => {
     setLocalSettings(settingsObj);
   }, [settingsStr]);
+
+  const currentDrplBody = React.useMemo(() => {
+    if (keyword !== 'difrenopt') return '';
+    const allLines = fullCode.split('\n');
+    const { drplLines } = extractDifrenoptBlock(allLines, lineIndex + 1);
+    const cleaned = drplLines.map(l => (l.startsWith('  ') ? l.slice(2) : l)).join('\n').trim();
+    return cleaned || DRPL_TEMPLATES[0].drplCode;
+  }, [keyword, fullCode, lineIndex]);
 
   if (!def) return <span>{keyword}</span>;
 
@@ -589,7 +662,11 @@ function Token({ keyword, settingsStr, entityNames, entities, onUpdateSettings }
       <span 
         onClick={(e) => {
           e.stopPropagation();
-          if (def.schema) setShowPopover(true);
+          if (keyword === 'difrenopt') {
+            setShowDrplStudio(true);
+          } else if (def.schema) {
+            setShowPopover(true);
+          }
         }}
         className={clsx(
           "font-bold border-b-2 cursor-pointer transition-colors",
@@ -604,7 +681,11 @@ function Token({ keyword, settingsStr, entityNames, entities, onUpdateSettings }
         <span 
           onClick={(e) => {
             e.stopPropagation();
-            if (def.schema) setShowPopover(true);
+            if (keyword === 'difrenopt') {
+              setShowDrplStudio(true);
+            } else if (def.schema) {
+              setShowPopover(true);
+            }
           }}
           className="text-zinc-400 cursor-pointer hover:text-zinc-300 transition-colors flex items-center"
         >
@@ -635,10 +716,10 @@ function Token({ keyword, settingsStr, entityNames, entities, onUpdateSettings }
           <div className="fixed inset-0 z-40 bg-black/50 backdrop-blur-sm" onClick={(e) => { e.stopPropagation(); setShowPopover(false); }} />
           <div 
             className={clsx(
-              "z-50 p-6 bg-zinc-900 border border-zinc-700 shadow-2xl rounded-xl overflow-y-auto",
+              "z-50 p-4 sm:p-6 bg-zinc-900 border border-zinc-700 shadow-2xl rounded-xl overflow-y-auto",
               editorMode 
-                ? "fixed inset-4 sm:inset-auto sm:top-8 sm:bottom-8 sm:left-1/2 sm:-translate-x-1/2 sm:w-[95vw] sm:max-w-6xl flex flex-col"
-                : "fixed inset-4 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 sm:w-[90vw] sm:max-w-xl sm:max-h-[90vh]"
+                ? "fixed inset-2 sm:inset-auto sm:top-8 sm:bottom-8 sm:left-1/2 sm:-translate-x-1/2 sm:w-[95vw] sm:max-w-6xl flex flex-col"
+                : "fixed inset-3 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 sm:w-[90vw] sm:max-w-xl sm:max-h-[90vh]"
             )}
             onClick={(e) => e.stopPropagation()}
           >
@@ -662,11 +743,18 @@ function Token({ keyword, settingsStr, entityNames, entities, onUpdateSettings }
               {Object.entries(def.schema).map(([key, type]) => (
                 <div key={key}>
                   <label className="block text-xs text-zinc-400 mb-1 capitalize">{key}</label>
-                  {key === 'color' || key === 'background' || key === 'gradient' ? (
+                  {key === 'color' || key === 'background' || key === 'gradient' || key === 'borderColor' ? (
                     <div className="flex gap-2 items-center">
                       <input
                         type="color"
-                        value={localSettings[key] || '#ffffff'}
+                        value={(() => {
+                          const raw = String(localSettings[key] || '').trim();
+                          if (/^#[0-9a-fA-F]{6}$/.test(raw)) return raw;
+                          if (/^#[0-9a-fA-F]{3}$/.test(raw)) {
+                            return `#${raw[1]}${raw[1]}${raw[2]}${raw[2]}${raw[3]}${raw[3]}`;
+                          }
+                          return '#ffffff';
+                        })()}
                         onChange={(e) => setLocalSettings({ ...localSettings, [key]: e.target.value })}
                         className="w-8 h-8 rounded cursor-pointer bg-transparent border-0 p-0"
                       />
@@ -683,6 +771,48 @@ function Token({ keyword, settingsStr, entityNames, entities, onUpdateSettings }
                         ))}
                       </div>
                     </div>
+                  ) : type === 'options' && def.options ? (
+                    <CustomSelect
+                      value={localSettings[key] || def.options[0] || ''}
+                      onChange={(val) => setLocalSettings({ ...localSettings, [key]: val })}
+                      options={def.options.map(opt => ({ value: opt, label: opt }))}
+                      className="w-full"
+                    />
+                  ) : type === 'boolean' ? (
+                    <CustomSelect
+                      value={localSettings[key] || 'false'}
+                      onChange={(val) => setLocalSettings({ ...localSettings, [key]: val })}
+                      options={[
+                        { value: 'true', label: 'true' },
+                        { value: 'false', label: 'false' }
+                      ]}
+                      className="w-full"
+                    />
+                  ) : key === 'file' || ((keyword === 'file' || keyword === 'sound' || keyword === 'png' || keyword === 'linkto' || keyword === 'run') && (key === 'path' || key === 'sound')) ? (
+                    <div className="space-y-1.5">
+                      <CustomSelect
+                        value={localSettings[key] || ''}
+                        onChange={(val) => setLocalSettings({ ...localSettings, [key]: val })}
+                        placeholder={availableFiles.length > 0 ? 'Select a project file...' : 'No uploaded files yet'}
+                        options={
+                          availableFiles.length > 0
+                            ? availableFiles.map(f => ({
+                                value: f.name,
+                                label: f.name,
+                                description: f.url.startsWith('data:') ? 'Embedded local asset' : f.url
+                              }))
+                            : [{ value: '', label: 'No files uploaded yet (use Upload File)', disabled: true }]
+                        }
+                        className="w-full"
+                      />
+                      <input
+                        type="text"
+                        value={localSettings[key] || ''}
+                        onChange={(e) => setLocalSettings({ ...localSettings, [key]: e.target.value })}
+                        className="w-full bg-zinc-950 border border-zinc-800 rounded px-2 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-emerald-500"
+                        placeholder="Or enter filename / URL manually (e.g. game.exe)..."
+                      />
+                    </div>
                   ) : (
                     <>
                       <input
@@ -691,12 +821,20 @@ function Token({ keyword, settingsStr, entityNames, entities, onUpdateSettings }
                         onChange={(e) => setLocalSettings({ ...localSettings, [key]: e.target.value })}
                         className="w-full bg-zinc-950 border border-zinc-800 rounded px-2 py-1.5 text-sm text-zinc-200 focus:outline-none focus:border-emerald-500"
                         placeholder={`Enter ${key}...`}
-                        list={key === 'target' || key === 'name' ? `autocomplete-${keyword}-${key}` : undefined}
                       />
-                      {(key === 'target' || key === 'name') && (
-                        <datalist id={`autocomplete-${keyword}-${key}`}>
-                          {entityNames.map(name => <option key={name} value={name} />)}
-                        </datalist>
+                      {(key === 'target' || key === 'name') && entityNames.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1.5">
+                          {entityNames.slice(0, 8).map(n => (
+                            <button
+                              key={n}
+                              type="button"
+                              onClick={() => setLocalSettings({ ...localSettings, [key]: n })}
+                              className="px-2 py-0.5 text-[10px] rounded bg-zinc-800 hover:bg-zinc-700 text-emerald-400 border border-zinc-700"
+                            >
+                              {n}
+                            </button>
+                          ))}
+                        </div>
                       )}
                     </>
                   )}
@@ -841,6 +979,19 @@ function Token({ keyword, settingsStr, entityNames, entities, onUpdateSettings }
             </button>
           </div>
         </div>
+      )}
+
+      {keyword === 'difrenopt' && (
+        <DifrenoptConfigModal
+          isOpen={showDrplStudio}
+          onClose={() => setShowDrplStudio(false)}
+          initialParams={localSettings}
+          initialDrplCode={currentDrplBody}
+          onApply={(nextParams, nextDrpl) => {
+            const nextFullCode = upsertDifrenoptInCode(fullCode, nextParams, nextDrpl, lineIndex);
+            onReplaceCode(nextFullCode);
+          }}
+        />
       )}
     </div>
   );

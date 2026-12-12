@@ -11,7 +11,6 @@ import { useStore } from "../store/useStore";
 export const GOOGLE_CONFIG = {
   clientId: "1032956490388-t7bmuodcijk59u6d8pktu944dbsajdps.apps.googleusercontent.com",
   projectId: "aerial-vehicle-480319-k0",
-  clientSecret: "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",
   redirectUris: ["https://epl-eta.vercel.app/"],
   javascriptOrigins: ["https://epl-eta.vercel.app"]
 };
@@ -42,9 +41,8 @@ export function parseJwt(token: string): any {
 }
 
 // Ensure user profile in Firestore
-export async function syncGoogleUserToFirestore(profile: GoogleUserProfile) {
+export async function syncGoogleUserToFirestore(profile: GoogleUserProfile, authToken?: string) {
   const uid = profile.sub;
-  const isDevEmail = profile.email === 'fufazada@gmail.com';
   
   try {
     const userRef = doc(db, 'users', uid);
@@ -59,7 +57,7 @@ export async function syncGoogleUserToFirestore(profile: GoogleUserProfile) {
         avatarUrl: profile.picture || '',
         region: 'Global',
         friends: [],
-        role: isDevEmail ? 'developer' : 'user',
+        role: 'user',
         eplCoins: 0,
         purchasedItems: [],
         purchasedApps: [],
@@ -78,20 +76,18 @@ export async function syncGoogleUserToFirestore(profile: GoogleUserProfile) {
       });
       return userData;
     } else {
-      const data = snap.data();
-      if (isDevEmail && data.role !== 'developer') {
-        data.role = 'developer';
-        await setDoc(userRef, { role: 'developer' }, { merge: true });
-      }
-      return data;
+      return snap.data();
     }
   } catch (err) {
     console.warn("Could not sync directly to Firestore client-side, trying backend:", err);
     // Send to backend proxy
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const token = authToken || (auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '');
+      if (token) headers['Authorization'] = `Bearer ${token}`;
       const res = await fetch('/api/auth/google-sync', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ profile })
       });
       const data = await res.json();
@@ -120,7 +116,8 @@ export async function performGoogleSignIn(): Promise<{ user: any; error: any }> 
       email_verified: fbUser.emailVerified
     };
 
-    const userData = await syncGoogleUserToFirestore(profile);
+    const fbToken = await fbUser.getIdToken().catch(() => '');
+    const userData = await syncGoogleUserToFirestore(profile, fbToken);
     if (userData) {
       useStore.getState().setUserData(userData as any);
     }
@@ -162,7 +159,7 @@ export async function performGoogleSignIn(): Promise<{ user: any; error: any }> 
                   throw new Error('Google did not return an email address.');
                 }
 
-                const userData = await syncGoogleUserToFirestore(profile);
+                const userData = await syncGoogleUserToFirestore(profile, tokenResponse.access_token);
 
                 // Create synthetic user object for store
                 const syntheticUser: any = {

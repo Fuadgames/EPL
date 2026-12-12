@@ -58,7 +58,7 @@ export interface CollabSessionData {
 
 // Client to Server Messages
 export type ClientMessage =
-  | { type: 'join'; sessionId: string; user: { uid: string; name: string; avatarUrl?: string } }
+  | { type: 'join'; sessionId: string; user: { uid: string; name: string; avatarUrl?: string }; token?: string }
   | { type: 'leave'; sessionId: string }
   | { type: 'cursor'; sessionId: string; fileId: string; line: number; ch: number; selection?: CursorPosition['selection']; isTyping: boolean }
   | { type: 'file:switch'; sessionId: string; fileId: string }

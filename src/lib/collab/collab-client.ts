@@ -1,4 +1,5 @@
 import * as Y from 'yjs';
+import { getAuthToken } from '../authHeaders';
 import {
   ClientMessage,
   ServerMessage,
@@ -117,12 +118,17 @@ class CollabClient {
     this.session = null;
     this.participants.clear();
     this.yDocs.clear();
+    this.localCodeCache.clear();
+    this.chatMessages = [];
+    this.currentFileId = '';
+    this.yourRole = 'editor';
+    this.errorMessage = null;
     this.status = 'offline';
     this.currentSessionId = null;
     this.notify();
   }
 
-  private connect() {
+  private async connect() {
     if (!this.currentSessionId || !this.currentUser) return;
 
     if (this.ws) {
@@ -133,8 +139,10 @@ class CollabClient {
     this.status = this.reconnectAttempts > 0 ? 'reconnecting' : 'offline';
     this.notify();
 
+    const authToken = await getAuthToken();
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws/collab`;
+    const tokenQs = authToken ? `?token=${encodeURIComponent(authToken)}` : '';
+    const wsUrl = `${protocol}//${window.location.host}/ws/collab${tokenQs}`;
 
     try {
       this.ws = new WebSocket(wsUrl);
@@ -148,7 +156,8 @@ class CollabClient {
         this.send({
           type: 'join',
           sessionId: this.currentSessionId!,
-          user: this.currentUser!
+          user: this.currentUser!,
+          ...(authToken ? { token: authToken } : {})
         });
 
         // Setup ping keepalive
@@ -321,7 +330,9 @@ class CollabClient {
             if (!doc) {
               doc = new Y.Doc();
               this.setupYDocListeners(doc, msg.file.id);
-              doc.getText('code').insert(0, msg.file.content || '');
+              doc.transact(() => {
+                doc!.getText('code').insert(0, msg.file.content || '');
+              }, 'remote');
               this.yDocs.set(msg.file.id, doc);
             }
           }
@@ -411,8 +422,13 @@ class CollabClient {
   private setupYDocListeners(doc: Y.Doc, fileId: string) {
     doc.on('update', (update: Uint8Array, origin: any) => {
       if (origin !== 'remote' && this.currentSessionId && this.status === 'connected') {
-        // Send delta update to server
-        const base64 = btoa(String.fromCharCode.apply(null, Array.from(update)));
+        // Send delta update to server (chunked to avoid call-stack limits on large files)
+        let binary = '';
+        const chunkSize = 0x8000;
+        for (let i = 0; i < update.length; i += chunkSize) {
+          binary += String.fromCharCode.apply(null, Array.from(update.subarray(i, i + chunkSize)));
+        }
+        const base64 = btoa(binary);
         this.send({
           type: 'yjs:update',
           sessionId: this.currentSessionId,

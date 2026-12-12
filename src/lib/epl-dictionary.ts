@@ -12,11 +12,8 @@ export interface TokenDef {
 export const EPL_DICTIONARY: Record<string, TokenDef> = {
   // Control Flow
   'if': { word: 'if', type: 'control', color: 'text-purple-500', description: 'Starts a conditional block. Executes code if the check is true.' },
-<<<<<<< HEAD
   'or': { word: 'or', type: 'control', color: 'text-purple-500', description: 'Logical OR operator ("или"). Combines conditions (e.g. if clicked?{target=btn} or key_pressed?{key=space}).' },
   'and': { word: 'and', type: 'control', color: 'text-purple-500', description: 'Logical AND operator ("и"). Combines conditions (e.g. if clicked?{target=btn} and key_pressed?{key=space}).' },
-=======
->>>>>>> 76052c4025bd6f96aed23817f0502844c437bf0d
   'else': { word: 'else', type: 'control', color: 'text-purple-500', description: 'Executes code if the preceding "if" check was false.' },
   'then': { word: 'then', type: 'control', color: 'text-purple-500', description: 'Optional keyword used after "if" or "check".' },
   'end': { word: 'end', type: 'control', color: 'text-purple-500', description: 'Ends a block of code (if, object, event, etc.).' },
@@ -68,31 +65,43 @@ export const EPL_DICTIONARY: Record<string, TokenDef> = {
   'position': { word: 'position', type: 'action', color: 'text-blue-500', description: 'Helps visually resize or drag entity positions in a minimap for 2D/3D instances.', schema: { target: 'string', scale: 'number' } },
 
   'corner': { word: 'corner', type: 'action', color: 'text-blue-500', description: 'Rounds the corners of an entity.', schema: { target: 'string', radius: 'number' } },
+  'jump': { word: 'jump', type: 'action', color: 'text-blue-500', description: 'Applies upward jump impulse.', schema: { target: 'string', force: 'number' } },
+  'velocity': { word: 'velocity', type: 'action', color: 'text-blue-500', description: 'Sets entity physics velocity.', schema: { target: 'string', vx: 'number', vy: 'number' } },
+  'spawn': { word: 'spawn', type: 'action', color: 'text-blue-500', description: 'Spawns a copy of a template entity.', schema: { template: 'string', name: 'string', x: 'number', y: 'number' } },
+  'shake': { word: 'shake', type: 'action', color: 'text-blue-500', description: 'Shakes the camera viewport.', schema: { intensity: 'number', duration: 'number' } },
+  'run': { word: 'run', type: 'action', color: 'text-blue-500', description: 'Runs an uploaded/project file in-app or downloads it automatically if unavailable locally (e.g. .exe, .epl, .html).', schema: { file: 'string', mode: 'options', target: 'string' }, options: ['auto', 'open', 'download'] },
+  'changed?': { word: 'changed?', type: 'event', color: 'text-orange-500', description: 'Triggered when a slider or checkbox changes.', schema: { target: 'string' } },
 
   // Entities
   'control': { word: 'control', type: 'entity', color: 'text-emerald-500', description: 'Enables specialized controls.', schema: { type: 'string', variable: 'string', spawnComponent: 'boolean' } },
   'object': { word: 'object', type: 'entity', color: 'text-emerald-500', description: 'Scopes actions.', schema: { name: 'string', variable: 'string', spawnComponent: 'boolean' } },
-  'world': { word: 'world', type: 'entity', color: 'text-emerald-500', description: 'The global environment.', schema: { background: 'string', gravity: 'number', variable: 'string', spawnComponent: 'boolean' } },
+  'world': { word: 'world', type: 'entity', color: 'text-emerald-500', description: 'The global environment.', schema: { background: 'string', gravity: 'number', floor: 'number', grid: 'boolean', variable: 'string', spawnComponent: 'boolean' } },
   'button': { word: 'button', type: 'entity', color: 'text-emerald-500', description: 'Clickable button.', schema: { name: 'string', label: 'string', color: 'string', x: 'number', y: 'number', corner: 'number', variable: 'string', spawnComponent: 'boolean' } },
-  'block': { word: 'block', type: 'entity', color: 'text-emerald-500', description: 'Solid 2D rectangle.', schema: { name: 'string', width: 'number', height: 'number', color: 'string', x: 'number', y: 'number', corner: 'number', variable: 'string', spawnComponent: 'boolean' } },
-  '3Dblock': { word: '3Dblock', type: 'entity', color: 'text-emerald-500', description: 'A 3D cube model component.', schema: { name: 'string', size: 'number', color: 'string', x: 'number', y: 'number', z: 'number', corner: 'number', variable: 'string', spawnComponent: 'boolean' } },
-  '3DCamera': { word: '3DCamera', type: 'entity', color: 'text-emerald-500', description: 'Camera controller for full 3D environment interaction.', schema: { name: 'string', lookAt: 'string', mouseLook: 'boolean', scrollZoom: 'boolean', variable: 'string', spawnComponent: 'boolean' } },
+  'block': { word: 'block', type: 'entity', color: 'text-emerald-500', description: 'Solid 2D rectangle.', schema: { name: 'string', width: 'number', height: 'number', color: 'string', x: 'number', y: 'number', solid: 'boolean', corner: 'number', variable: 'string', spawnComponent: 'boolean' } },
+  '3Dblock': { word: '3Dblock', type: 'entity', color: 'text-emerald-500', description: 'A 3D cube model component.', schema: { name: 'string', size: 'number', color: 'string', x: 'number', y: 'number', z: 'number', rotX: 'number', rotY: 'number', corner: 'number', variable: 'string', spawnComponent: 'boolean' } },
+  '3DCamera': { word: '3DCamera', type: 'entity', color: 'text-emerald-500', description: 'Camera controller for 3D and 2D viewport.', schema: { name: 'string', lookAt: 'string', follow: 'string', zoom: 'number', mouseLook: 'boolean', scrollZoom: 'boolean', variable: 'string', spawnComponent: 'boolean' } },
   '3DEditor': { word: '3DEditor', type: 'entity', color: 'text-emerald-500', description: 'A mini 3D editor component supporting GLTF imports.', schema: { name: 'string', target: 'string', variable: 'string', spawnComponent: 'boolean' } },
-  'sprite': { word: 'sprite', type: 'entity', color: 'text-emerald-500', description: '2D image character.', schema: { name: 'string', image: 'string', hitbox: 'string', x: 'number', y: 'number', corner: 'number', variable: 'string', spawnComponent: 'boolean' } },
+  'sprite': { word: 'sprite', type: 'entity', color: 'text-emerald-500', description: '2D image character.', schema: { name: 'string', image: 'string', hitbox: 'string', x: 'number', y: 'number', width: 'number', height: 'number', corner: 'number', variable: 'string', spawnComponent: 'boolean' } },
   'png': { word: 'png', type: 'entity', color: 'text-emerald-500', description: 'Static image.', schema: { name: 'string', file: 'string', x: 'number', y: 'number', corner: 'number', variable: 'string', spawnComponent: 'boolean' } },
-  'text_label': { word: 'text_label', type: 'entity', color: 'text-emerald-500', description: 'Static text.', schema: { name: 'string', text: 'string', color: 'string', x: 'number', y: 'number', variable: 'string', spawnComponent: 'boolean' } },
-  'particle': { word: 'particle', type: 'entity', color: 'text-emerald-500', description: 'Visual effects.', schema: { name: 'string', type: 'string', count: 'number', x: 'number', y: 'number', variable: 'string', spawnComponent: 'boolean' } },
+  'text_label': { word: 'text_label', type: 'entity', color: 'text-emerald-500', description: 'Static or dynamic text ({var}).', schema: { name: 'string', text: 'string', color: 'string', size: 'number', x: 'number', y: 'number', variable: 'string', spawnComponent: 'boolean' } },
+  'particle': { word: 'particle', type: 'entity', color: 'text-emerald-500', description: 'Animated visual particle effects.', schema: { name: 'string', type: 'options', count: 'number', color: 'string', x: 'number', y: 'number', variable: 'string', spawnComponent: 'boolean' }, options: ['fire', 'spark', 'confetti', 'snow', 'explosion', 'magic'] },
   'sound': { word: 'sound', type: 'entity', color: 'text-emerald-500', description: 'Audio asset.', schema: { name: 'string', file: 'string', variable: 'string', spawnComponent: 'boolean' } },
   'timer': { word: 'timer', type: 'entity', color: 'text-emerald-500', description: 'Triggers events.', schema: { name: 'string', interval: 'number', variable: 'string', spawnComponent: 'boolean' } },
-  'player': { word: 'player', type: 'entity', color: 'text-emerald-500', description: 'Controllable character.', schema: { name: 'string', speed: 'number', health: 'number', x: 'number', y: 'number', corner: 'number', variable: 'string', spawnComponent: 'boolean' } },
-  'enemy': { word: 'enemy', type: 'entity', color: 'text-emerald-500', description: 'Hostile entity.', schema: { name: 'string', damage: 'number', ai: 'string', x: 'number', y: 'number', corner: 'number', variable: 'string', spawnComponent: 'boolean' } },
+  'player': { word: 'player', type: 'entity', color: 'text-emerald-500', description: 'Controllable character.', schema: { name: 'string', speed: 'number', health: 'number', maxHealth: 'number', color: 'string', x: 'number', y: 'number', physics: 'boolean', corner: 'number', variable: 'string', spawnComponent: 'boolean' } },
+  'enemy': { word: 'enemy', type: 'entity', color: 'text-emerald-500', description: 'Hostile entity.', schema: { name: 'string', damage: 'number', health: 'number', color: 'string', ai: 'string', x: 'number', y: 'number', corner: 'number', variable: 'string', spawnComponent: 'boolean' } },
   'textbox': { word: 'textbox', type: 'entity', color: 'text-emerald-500', description: 'Input field.', schema: { name: 'string', placeholder: 'string', text: 'string', x: 'number', y: 'number', width: 'number', corner: 'number', variable: 'string', spawnComponent: 'boolean' } },
-  'circle': { word: 'circle', type: 'entity', color: 'text-emerald-500', description: '2D circle.', schema: { name: 'string', radius: 'number', color: 'string', x: 'number', y: 'number', corner: 'number', variable: 'string', spawnComponent: 'boolean' } },
+  'circle': { word: 'circle', type: 'entity', color: 'text-emerald-500', description: '2D circle.', schema: { name: 'string', radius: 'number', color: 'string', x: 'number', y: 'number', physics: 'boolean', bounce: 'number', corner: 'number', variable: 'string', spawnComponent: 'boolean' } },
   'line': { word: 'line', type: 'entity', color: 'text-emerald-500', description: 'Connecting line.', schema: { name: 'string', x1: 'number', y1: 'number', x2: 'number', y2: 'number', color: 'string', thickness: 'number', variable: 'string', spawnComponent: 'boolean' } },
-  'file': { word: 'file', type: 'entity', color: 'text-emerald-500', description: 'File asset.', schema: { name: 'string', path: 'string', variable: 'string', spawnComponent: 'boolean' } },
-  'wasd_controls': { word: 'wasd_controls', type: 'entity', color: 'text-emerald-500', description: 'WASD movement.', schema: { name: 'string', target: 'string', step: 'number', duration: 'number', variable: 'string', spawnComponent: 'boolean' } },
+  'file': { word: 'file', type: 'entity', color: 'text-emerald-500', description: 'File asset.', schema: { name: 'string', path: 'string', file: 'string', variable: 'string', spawnComponent: 'boolean' } },
+  'linkto': { word: 'linkto', type: 'entity', color: 'text-emerald-500', description: 'Interactive file link/launcher button pointing to any uploaded project file (.exe, .html, .epl, media).', schema: { name: 'string', file: 'string', label: 'string', mode: 'options', color: 'string', x: 'number', y: 'number', width: 'number', corner: 'number', variable: 'string', spawnComponent: 'boolean' }, options: ['auto', 'open', 'download'] },
+  'wasd_controls': { word: 'wasd_controls', type: 'entity', color: 'text-emerald-500', description: 'WASD movement.', schema: { name: 'string', target: 'string', step: 'number', duration: 'number', boundary: 'boolean', variable: 'string', spawnComponent: 'boolean' } },
   'gradient': { word: 'gradient', type: 'entity', color: 'text-emerald-500', description: 'Decorative gradient background blob.', schema: { name: 'string', variant: 'options', x: 'number', y: 'number', size: 'number', variable: 'string', spawnComponent: 'boolean' }, options: ['emerald', 'purple', 'blue'] },
   'terminal': { word: 'terminal', type: 'entity', color: 'text-emerald-500', description: 'Terminal component.', schema: { name: 'string', x: 'number', y: 'number', width: 'number', height: 'number', text: 'string', variable: 'string', spawnComponent: 'boolean' } },
+  'progress': { word: 'progress', type: 'entity', color: 'text-emerald-500', description: 'Progress / Health bar widget for apps & games.', schema: { name: 'string', label: 'string', value: 'number', max: 'number', color: 'string', x: 'number', y: 'number', width: 'number', height: 'number', variable: 'string', spawnComponent: 'boolean' } },
+  'panel': { word: 'panel', type: 'entity', color: 'text-emerald-500', description: 'UI Card / Container panel for building apps.', schema: { name: 'string', title: 'string', color: 'string', borderColor: 'string', x: 'number', y: 'number', width: 'number', height: 'number', corner: 'number', opacity: 'number', variable: 'string', spawnComponent: 'boolean' } },
+  'checkbox': { word: 'checkbox', type: 'entity', color: 'text-emerald-500', description: 'Interactive checkbox control.', schema: { name: 'string', label: 'string', checked: 'boolean', x: 'number', y: 'number', variable: 'string', spawnComponent: 'boolean' } },
+  'slider': { word: 'slider', type: 'entity', color: 'text-emerald-500', description: 'Interactive numeric slider control.', schema: { name: 'string', label: 'string', value: 'number', min: 'number', max: 'number', width: 'number', x: 'number', y: 'number', variable: 'string', spawnComponent: 'boolean' } },
+  'difrenopt': { word: 'difrenopt', type: 'entity', color: 'text-emerald-500', description: 'Difficult Render Optimizing (DRPL) high-performance 3D/2D/App engine block.', schema: { name: 'string', mode: 'options', quality: 'options', fps: 'number', shadows: 'boolean', bloom: 'boolean', instancing: 'boolean', culling: 'boolean' }, options: ['3d', '2d', 'app', 'hybrid'] },
 };
 
 // Sort keywords by length descending so longer phrases like "set up" match before "set"
@@ -101,7 +110,6 @@ export const KEYWORDS = Object.keys(EPL_DICTIONARY).sort((a, b) => b.length - a.
 // Escape keywords for regex
 const ESCAPED_KEYWORDS = KEYWORDS.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 
-// Regex matches: (keyword) \s* {settings} or just (keyword) or (#comment)
-// We add \s* to allow spaces between the keyword and its settings block, which AI often generates!
-export const TOKEN_REGEX = new RegExp(`(${ESCAPED_KEYWORDS.join('|')})(?:\\s*\\{([^}]*)\\})?|(#.*)`, 'g');
+// Regex matches: (keyword) \s* {settings} or just (keyword) or (#comment) with word boundaries so words like "friend"/"render" never split on "end"
+export const TOKEN_REGEX = new RegExp(`(?<![a-zA-Z0-9_])(${ESCAPED_KEYWORDS.join('|')})(?![a-zA-Z0-9_?])(?:\\s*\\{((?:[^{}"']|"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|\\{[^}]*\\})*)\\})?|(#.*)`, 'g');
 

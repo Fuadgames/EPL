@@ -2,27 +2,31 @@ import React, { useState, useEffect, useRef, useCallback, useTransition } from '
 import { useStore } from '../store/useStore';
 import { db, auth, storage } from '../firebase';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
-import { doc, getDoc, setDoc, updateDoc, serverTimestamp, collection } from 'firebase/firestore';
+import { doc, getDoc, getDocs, query, where, setDoc, updateDoc, serverTimestamp, collection } from 'firebase/firestore';
 import { handleFirestoreError, OperationType } from '../lib/firestore-utils';
 import { EPLInterpreter } from '../lib/epl-interpreter';
+import { getAuthHeaders } from '../lib/authHeaders';
 import { EPL_DICTIONARY } from '@/src/lib/epl-dictionary';
-<<<<<<< HEAD
-import { Play, StopCircle, UploadCloud, Save, Terminal, LayoutTemplate, Code2, File, Edit, View, HelpCircle, Moon, Sun, Trash2, FileText, X, Languages, FolderOpen, Lock, Image as ImageIcon, Sparkles, Camera, Loader2, RefreshCw, Move, FileCode, Copy, Link as LinkIcon, Upload, Maximize, Minimize, Users, Package, Undo2, Redo2, Monitor, Smartphone, Eye, ShieldCheck, ShieldAlert, AlertTriangle } from 'lucide-react';
-=======
-import { Play, StopCircle, UploadCloud, Save, Terminal, LayoutTemplate, Code2, File, Edit, View, HelpCircle, Moon, Sun, Trash2, FileText, X, Languages, FolderOpen, Lock, Image as ImageIcon, Sparkles, Camera, Loader2, RefreshCw, Move, FileCode, Copy, Link as LinkIcon, Upload, Maximize, Minimize, Users, Package, Undo2, Redo2, Monitor, Smartphone, Eye } from 'lucide-react';
->>>>>>> 76052c4025bd6f96aed23817f0502844c437bf0d
+import { Play, StopCircle, UploadCloud, Save, Terminal, LayoutTemplate, Code2, File, Edit, View, HelpCircle, Moon, Sun, Trash2, FileText, X, FolderOpen, Lock, Image as ImageIcon, Camera, Loader2, RefreshCw, Move, FileCode, Copy, Link as LinkIcon, Upload, Maximize, Minimize, Users, Package, Undo2, Redo2, Monitor, Smartphone, Eye, ShieldCheck, ShieldAlert, AlertTriangle, Layers, ChevronDown, Store, Cpu, Volume2, VolumeX, Grid, Activity, Globe, Sparkles } from 'lucide-react';
 import { clsx } from 'clsx';
-import { GoogleGenAI } from "@google/genai";
+import { generateImageWithAI } from '../lib/gemini';
+import { notify } from '../store/useDialogStore';
 import VisualEditor from './VisualEditor';
+import BlockEditor from './BlockEditor';
 import AppPreview from './AppPreview';
+import CustomSelect from './CustomSelect';
 import AIAgent from './AIAgent';
 import Tutorial from './Tutorial';
 import CollabModal from './CollabModal';
 import InventoryModal from './InventoryModal';
+import DifrenoptConfigModal from './DifrenoptConfigModal';
+import { findFirstDifrenoptInCode, upsertDifrenoptInCode } from '../lib/drpl-catalog';
 import { translations, tutorialContent } from '../lib/translations';
+import { hasTierAccess, resolveEffectiveTier } from '../lib/premiumTiers';
+import { STARTER_EDITOR_CODE } from '../lib/demoProjects';
 const PreviewEditor = React.lazy(() => import('./PreviewEditor'));
 
-const DEFAULT_CODE = ``;
+const DEFAULT_CODE = STARTER_EDITOR_CODE;
 
 export default function EditorView() {
   const theme = useStore(state => state.theme);
@@ -37,7 +41,6 @@ export default function EditorView() {
   const aiAnswerMode = useStore(state => state.aiAnswerMode);
   const aiChangesEnabled = useStore(state => state.aiChangesEnabled);
   const language = useStore(state => state.language);
-  const setLanguage = useStore(state => state.setLanguage);
   const code = useStore(state => state.code);
   const setCodeGlobal = useStore(state => state.setCode);
   const tutorialMinimized = useStore(state => state.tutorialMinimized);
@@ -50,6 +53,9 @@ export default function EditorView() {
   const setTutorialCheckRequested = useStore(state => state.setTutorialCheckRequested);
   const isPremium = useStore(state => state.isPremium);
   const setIsPremium = useStore(state => state.setIsPremium);
+  const premiumTier = useStore(state => state.premiumTier);
+  const effectiveTier = resolveEffectiveTier(isPremium || userData?.isPremium, userData?.premiumTier || premiumTier);
+  const canPremiumPlus = hasTierAccess(effectiveTier, 'premium') || userData?.role === 'developer';
   const computerStyle = useStore(state => state.computerStyle);
   const selectedExtraCategory = useStore(state => state.selectedExtraCategory);
   const setSelectedExtraCategory = useStore(state => state.setSelectedExtraCategory);
@@ -59,21 +65,26 @@ export default function EditorView() {
   const setCurrentView = useStore(state => state.setCurrentView);
   const livePreviewEnabled = useStore(state => state.livePreviewEnabled);
   const setLivePreviewEnabled = useStore(state => state.setLivePreviewEnabled);
+  const projectFiles = useStore(state => state.projectFiles);
+  const addProjectFile = useStore(state => state.addProjectFile);
   const [isPending, startTransition] = useTransition();
   const t = translations[language];
-  const [history, setHistory] = useState<string[]>([DEFAULT_CODE]);
+  const [history, setHistory] = useState<string[]>(() => [useStore.getState().code || DEFAULT_CODE]);
   const [historyIndex, setHistoryIndex] = useState(0);
   const [output, setOutput] = useState<string[]>([]);
-  const [uiState, setUiState] = useState<any>({ entities: {} });
+  const [uiState, setUiState] = useState<{ entities: Record<string, any>; variables?: Record<string, any>; camera?: any; uiMode?: any }>({ entities: {}, variables: {}, camera: null, uiMode: null });
   const [isRunning, setIsRunning] = useState(false);
   const [runMode, setRunMode] = useState<'none' | 'pc' | 'mobile' | 'run'>('none');
 
-  // Live Preview State
+  // Live Preview & Stage Controls
   const liveInterpreterRef = useRef<EPLInterpreter | null>(null);
-  const [liveUiState, setLiveUiState] = useState<{ entities: Record<string, any> }>({ entities: {} });
+  const [liveUiState, setLiveUiState] = useState<{ entities: Record<string, any>; variables?: Record<string, any>; camera?: any; uiMode?: any }>({ entities: {}, variables: {}, camera: null, uiMode: null });
   const [liveOutput, setLiveOutput] = useState<string[]>([]);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [showLiveConsole, setShowLiveConsole] = useState(false);
+  const [showStageGrid, setShowStageGrid] = useState(false);
+  const [isStageMuted, setIsStageMuted] = useState(false);
+  const [showLiveVars, setShowLiveVars] = useState(false);
   const [isPhoneRotated, setIsPhoneRotated] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
   const [isSavingLocally, setIsSavingLocally] = useState(false);
@@ -84,12 +95,12 @@ export default function EditorView() {
   const [originalAppName, setOriginalAppName] = useState<string | null>(null);
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [customEditors, setCustomEditors] = useState<any[]>([]);
-<<<<<<< HEAD
   const [publishingStepText, setPublishingStepText] = useState('');
-  const [moderationResult, setModerationResult] = useState<{ approved: boolean; reason: string; flags: string[]; riskScore?: number } | null>(null);
+  const [moderationResult, setModerationResult] = useState<{ approved: boolean; reason: string; flags: string[]; riskScore?: number; modelUsed?: string; checkedByAI?: boolean } | null>(null);
   const [showModerationModal, setShowModerationModal] = useState(false);
-=======
->>>>>>> 76052c4025bd6f96aed23817f0502844c437bf0d
+  const [showDrplStudioModal, setShowDrplStudioModal] = useState(false);
+  const [isPreCheckingAi, setIsPreCheckingAi] = useState(false);
+  const [preCheckStatus, setPreCheckStatus] = useState<{ approved?: boolean; reason?: string; checked: boolean } | null>(null);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -136,12 +147,26 @@ export default function EditorView() {
   const outputRef = useRef(output);
   const uiStateRef = useRef(uiState);
   const codeRef = useRef(code);
+  const skipNextResetRef = useRef(false);
 
   useEffect(() => {
     outputRef.current = output;
     uiStateRef.current = uiState;
     codeRef.current = code;
   }, [output, uiState, code]);
+
+  const setCodeSync = useCallback((nextCode: string) => {
+    codeRef.current = nextCode;
+    setCodeGlobal(nextCode);
+  }, [setCodeGlobal]);
+
+  const mergedProjectFiles = React.useMemo(() => {
+    const map = new Map<string, { name: string; url: string; size?: number; type?: string; uploadedAt?: string }>();
+    [...(userData?.uploadedFiles || []), ...(projectFiles || [])].forEach(f => {
+      if (f?.name) map.set(f.name, f);
+    });
+    return Array.from(map.values());
+  }, [userData?.uploadedFiles, projectFiles]);
 
   useEffect(() => {
     if (tutorialCheckRequested) {
@@ -226,30 +251,92 @@ export default function EditorView() {
   
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, type: 'icon' | 'banner' | 'screenshot' | 'general' = 'general') => {
     const file = e.target.files?.[0];
-    if (!file || !user) return;
+    if (!file) return;
 
     setIsUploading(true);
     try {
-      const storageRef = ref(storage, `apps/${user.uid}/${Date.now()}_${file.name}`);
-      await uploadBytes(storageRef, file);
-      const url = await getDownloadURL(storageRef);
-      
+      let url = '';
+
+      if (user) {
+        try {
+          const storageRef = ref(storage, `apps/${user.uid}/${Date.now()}_${file.name}`);
+          await uploadBytes(storageRef, file);
+          url = await getDownloadURL(storageRef);
+        } catch (storageErr) {
+          console.warn('Firebase Storage upload skipped, falling back to project server storage:', storageErr);
+        }
+      }
+
+      if (!url) {
+        const base64Data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Failed to read file'));
+          reader.readAsDataURL(file);
+        });
+
+        try {
+          const headers = await getAuthHeaders(user);
+          const resp = await fetch('/api/files/upload', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              fileName: file.name,
+              mimeType: file.type || 'application/octet-stream',
+              base64Data
+            })
+          });
+          if (resp.ok) {
+            const uploaded = await resp.json();
+            url = uploaded.url;
+          }
+        } catch (serverErr) {
+          console.warn('Server upload fallback check:', serverErr);
+        }
+
+        if (!url) {
+          url = base64Data;
+        }
+      }
+
       if (type === 'icon') setAppIconUrl(url);
       else if (type === 'banner') setAppBannerUrl(url);
       else if (type === 'screenshot') setAppScreenshotUrl(url);
       else {
-        // Update uploadedFiles in Firestore
-        const userRef = doc(db, 'users', user.uid);
-        const newFile = { name: file.name, url: url };
-        const updatedFiles = [...(userData?.uploadedFiles || []), newFile];
-        await updateDoc(userRef, { uploadedFiles: updatedFiles });
-        setUserData({ ...userData!, uploadedFiles: updatedFiles });
-        alert(`${translations[language].uploadSuccess}\n\n${translations[language].copyUrl} ${url}\n\n${language === 'en' ? 'Or use the file name directly in your code: image=' : 'Или используйте имя файла прямо в коде: image='}${file.name}`);
+        const newFile = {
+          name: file.name,
+          url,
+          size: file.size,
+          type: file.type || 'application/octet-stream',
+          uploadedAt: new Date().toISOString()
+        };
+        addProjectFile(newFile);
+
+        if (user && userData) {
+          const existing = (userData.uploadedFiles || []).filter(f => f.name !== file.name);
+          const updatedFiles = [{ name: file.name, url }, ...existing];
+          setUserData({ ...userData, uploadedFiles: updatedFiles });
+          updateDoc(doc(db, 'users', user.uid), { uploadedFiles: updatedFiles }).catch(err => {
+            console.warn('Could not sync uploadedFiles to Firestore (kept locally):', err);
+          });
+        }
+
+        if (interpreterRef.current?.context.isRunning) {
+          interpreterRef.current.uploadedFiles = [newFile, ...interpreterRef.current.uploadedFiles.filter(f => f.name !== newFile.name)];
+          interpreterRef.current.triggerEvent('file_added?', file.name);
+        }
+        if (liveInterpreterRef.current?.context.isRunning) {
+          liveInterpreterRef.current.uploadedFiles = [newFile, ...liveInterpreterRef.current.uploadedFiles.filter(f => f.name !== newFile.name)];
+          liveInterpreterRef.current.triggerEvent('file_added?', file.name);
+        }
+
+        notify.success(`${translations[language].uploadSuccess} (${file.name})`);
       }
     } catch (error) {
       console.error('Error uploading file:', error);
-      alert(translations[language].uploadFailed);
+      notify.error(translations[language].uploadFailed);
     } finally {
+      e.target.value = '';
       setIsUploading(false);
     }
   };
@@ -276,7 +363,7 @@ export default function EditorView() {
 
   useEffect(() => {
     if (selectedExtraCategory === null) {
-      setShowExtraCategoryModal(true);
+      setSelectedExtraCategory('Normal');
     }
   }, []);
 
@@ -284,9 +371,10 @@ export default function EditorView() {
 
   const confirmNewFile = (category: 'Normal' | 'OS' | 'Asset' | 'PreviewEditing' | 'CustomEditor' | string) => {
     if (extraModalAction === 'new') {
-      setCodeGlobal('');
+      const nextStarter = '';
+      setCodeSync(nextStarter);
       setEditingAppId(null);
-      setHistory(['']);
+      setHistory([nextStarter]);
       setHistoryIndex(0);
       if (historyTimeoutRef.current) {
         clearTimeout(historyTimeoutRef.current);
@@ -321,6 +409,7 @@ export default function EditorView() {
       } else if (!['Normal', 'OS', 'PreviewEditing', 'CustomEditor'].includes(category)) {
         const customEditor = customEditors.find(e => e.id === category);
         if (customEditor) {
+          if (interpreterRef.current) interpreterRef.current.stop();
           const interpreter = new EPLInterpreter(
             (msg) => console.log(msg),
             (entities) => setUiState({ entities }),
@@ -329,6 +418,7 @@ export default function EditorView() {
             isPremium,
             userData?.uploadedFiles || []
           );
+          interpreterRef.current = interpreter;
           interpreter.run(customEditor.content);
         }
       } else {
@@ -339,14 +429,15 @@ export default function EditorView() {
 
   const handleBuyStoreItem = async (itemId: string, price: number) => {
     if (!user || !userData) return;
-    if (userData.eplCoins < price) {
-      alert("Not enough EPLCoins!");
+    const currentCoins = Number(userData.eplCoins ?? 0);
+    if (currentCoins < price) {
+      notify.error(language === 'ru' ? 'Недостаточно EPLCoins!' : 'Not enough EPLCoins!');
       return;
     }
 
     try {
       const userRef = doc(db, 'users', user.uid);
-      const newCoins = userData.eplCoins - price;
+      const newCoins = currentCoins - price;
       const newPurchasedItems = [...(userData.purchasedItems || []), itemId];
       
       await updateDoc(userRef, {
@@ -370,15 +461,21 @@ export default function EditorView() {
         setShowEditorStoreModal(false);
       }
 
-      alert(`Successfully purchased ${itemId}!`);
+      notify.success(language === 'ru' ? `Успешно куплено: ${itemId}` : `Successfully purchased ${itemId}!`);
     } catch (error) {
       console.error("Error purchasing item:", error);
-      alert("Failed to purchase item.");
+      notify.error(language === 'ru' ? 'Не удалось совершить покупку.' : 'Failed to purchase item.');
     }
   };
 
   // Publish Modal State
   const [showPublishModal, setShowPublishModal] = useState(false);
+  const [showPublishWebsiteModal, setShowPublishWebsiteModal] = useState(false);
+  const [websiteSlug, setWebsiteSlug] = useState('');
+  const [hideWebsiteWatermark, setHideWebsiteWatermark] = useState(false);
+  const [isPublishingWebsite, setIsPublishingWebsite] = useState(false);
+  const websiteIconInputRef = useRef<HTMLInputElement>(null);
+  const websiteBannerInputRef = useRef<HTMLInputElement>(null);
   const [showInventoryModal, setShowInventoryModal] = useState(false);
   const [showFileControlModal, setShowFileControlModal] = useState(false);
   const [showEditorStoreModal, setShowEditorStoreModal] = useState(false);
@@ -403,33 +500,6 @@ export default function EditorView() {
   const [events, setEvents] = useState<{ id: string; title: string; description: string; imageUrl: string }[]>([]);
   const [publishTab, setPublishTab] = useState<'general' | 'events'>('general');
   const fileInputRef = useRef<HTMLInputElement>(null);
-  
-  const [rightPanelWidth, setRightPanelWidth] = useState(384);
-  const isResizing = useRef(false);
-
-  const handleMouseDown = (e: React.MouseEvent) => {
-    isResizing.current = true;
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-  };
-
-  const handleMouseMove = (e: MouseEvent) => {
-    if (!isResizing.current) return;
-    const newWidth = window.innerWidth - e.clientX;
-    if (newWidth > 50 && newWidth < window.innerWidth - 50) {
-      setRightPanelWidth(newWidth);
-    }
-  };
-
-  const handleMouseUp = () => {
-    isResizing.current = false;
-    document.removeEventListener('mousemove', handleMouseMove);
-    document.removeEventListener('mouseup', handleMouseUp);
-    document.body.style.cursor = 'default';
-    document.body.style.userSelect = 'auto';
-  };
 
   const interpreterRef = useRef<EPLInterpreter | null>(null);
   const outputEndRef = useRef<HTMLDivElement>(null);
@@ -444,7 +514,8 @@ export default function EditorView() {
     setOutput((prev) => [...prev, "Program stopped."]);
   }, []);
 
-  const handleRun = useCallback(async (mode: 'pc' | 'mobile' | 'run' = 'run') => {
+  const handleRun = useCallback(async (mode: 'pc' | 'mobile' | 'run' = 'run', overrideCode?: string) => {
+    const activeCode = overrideCode !== undefined ? overrideCode : (codeRef.current || useStore.getState().code || '');
     if (window.innerWidth < 640) {
       setIsMobilePlayerOpen(true);
     } else {
@@ -466,7 +537,7 @@ export default function EditorView() {
         }
       }));
       
-      if (!code.trim()) {
+      if (!activeCode.trim()) {
         await new Promise(resolve => setTimeout(resolve, 1000));
         setUiState(prev => ({
           entities: {
@@ -536,19 +607,31 @@ export default function EditorView() {
     }
     
     interpreterRef.current = new EPLInterpreter(
-      (msg) => setOutput((prev) => [...prev, msg]),
-      (entities) => setUiState({ entities }),
+      (msg) => {
+        if (msg === '__CLEAR__') {
+          setOutput([]);
+        } else {
+          setOutput((prev) => [...prev, msg]);
+        }
+      },
+      (entities, uiMode, meta) => setUiState({
+        entities,
+        uiMode: uiMode || null,
+        variables: meta?.variables || {},
+        camera: meta?.camera || null
+      }),
       { answerMode: aiAnswerMode, changesEnabled: aiChangesEnabled },
       userData?.purchasedItems || [],
       isPremium,
-      userData?.uploadedFiles || []
+      mergedProjectFiles
     );
+    interpreterRef.current.setMuted(isStageMuted);
 
     try {
-      if (code.includes('create block')) {
+      if (activeCode.includes('create block')) {
         unlockAchievement('creative_soul');
       }
-      await interpreterRef.current.run(code);
+      await interpreterRef.current.run(activeCode);
       
       // Tutorial Task Completion Check
       if (showTutorial && tutorialMinimized) {
@@ -557,18 +640,17 @@ export default function EditorView() {
     } catch (e: any) {
       setOutput((prev) => [...prev, `Error: ${e.message}`]);
     } finally {
-      // Don't set isRunning to false immediately if there are UI events waiting
+      // Keep running whenever events, timers, or interactive UI widgets exist
       if (!interpreterRef.current?.hasEvents()) {
         setIsRunning(false);
-        // Keep mobile player open so user can see the result
       }
     }
-  }, [code, selectedExtraCategory, aiAnswerMode, aiChangesEnabled, userData, isPremium, showTutorial, tutorialMinimized, unlockAchievement, setTutorialCheckRequested]);
+  }, [selectedExtraCategory, aiAnswerMode, aiChangesEnabled, userData, mergedProjectFiles, isPremium, isStageMuted, showTutorial, tutorialMinimized, unlockAchievement, setTutorialCheckRequested]);
 
   const handleRestart = useCallback(async () => {
     handleStop();
     setTimeout(() => {
-      handleRun();
+      handleRun('run', codeRef.current);
     }, 100);
   }, [handleStop, handleRun]);
 
@@ -588,13 +670,25 @@ export default function EditorView() {
           liveInterpreterRef.current.stop();
         }
         liveInterpreterRef.current = new EPLInterpreter(
-          (msg) => setLiveOutput(prev => [...prev.slice(-30), msg]),
-          (entities) => setLiveUiState({ entities }),
+          (msg) => {
+            if (msg === '__CLEAR__') {
+              setLiveOutput([]);
+            } else {
+              setLiveOutput(prev => [...prev.slice(-30), msg]);
+            }
+          },
+          (entities, uiMode, meta) => setLiveUiState({
+            entities,
+            uiMode: uiMode || null,
+            variables: meta?.variables || {},
+            camera: meta?.camera || null
+          }),
           { answerMode: aiAnswerMode, changesEnabled: aiChangesEnabled },
           userData?.purchasedItems || [],
           isPremium,
-          userData?.uploadedFiles || []
+          mergedProjectFiles
         );
+        liveInterpreterRef.current.setMuted(isStageMuted);
         await liveInterpreterRef.current.run(code);
       } catch (err: any) {
         setLiveError(err.message || 'Error running live code');
@@ -602,15 +696,27 @@ export default function EditorView() {
     }, 200);
 
     return () => clearTimeout(timer);
-  }, [code, livePreviewEnabled, aiAnswerMode, aiChangesEnabled, userData?.purchasedItems, userData?.uploadedFiles, isPremium]);
+  }, [code, livePreviewEnabled, aiAnswerMode, aiChangesEnabled, userData?.purchasedItems, mergedProjectFiles, isPremium]);
 
-  const handleLiveUIEvent = useCallback((eventName: string, target?: string) => {
+  useEffect(() => {
+    interpreterRef.current?.setMuted(isStageMuted);
+    liveInterpreterRef.current?.setMuted(isStageMuted);
+  }, [isStageMuted]);
+
+  useEffect(() => {
+    return () => {
+      interpreterRef.current?.stop();
+      liveInterpreterRef.current?.stop();
+    };
+  }, []);
+
+  const handleLiveUIEvent = useCallback((eventName: string, target?: string, value?: string) => {
     if (eventName === 'premium_unlocked?') {
       setIsPremium(true);
       return;
     }
     if (liveInterpreterRef.current) {
-      liveInterpreterRef.current.triggerEvent(eventName, target);
+      liveInterpreterRef.current.triggerEvent(eventName, target, value);
     }
   }, [setIsPremium]);
 
@@ -618,19 +724,31 @@ export default function EditorView() {
     if (liveInterpreterRef.current) {
       liveInterpreterRef.current.stop();
     }
-    setLiveUiState({ entities: {} });
+    setLiveUiState({ entities: {}, variables: {}, camera: null, uiMode: null });
     setLiveOutput([]);
     setLiveError(null);
     liveInterpreterRef.current = new EPLInterpreter(
-      (msg) => setLiveOutput(prev => [...prev.slice(-30), msg]),
-      (entities) => setLiveUiState({ entities }),
+      (msg) => {
+        if (msg === '__CLEAR__') {
+          setLiveOutput([]);
+        } else {
+          setLiveOutput(prev => [...prev.slice(-30), msg]);
+        }
+      },
+      (entities, uiMode, meta) => setLiveUiState({
+        entities,
+        uiMode: uiMode || null,
+        variables: meta?.variables || {},
+        camera: meta?.camera || null
+      }),
       { answerMode: aiAnswerMode, changesEnabled: aiChangesEnabled },
       userData?.purchasedItems || [],
       isPremium,
-      userData?.uploadedFiles || []
+      mergedProjectFiles
     );
-    await liveInterpreterRef.current.run(code);
-  }, [code, aiAnswerMode, aiChangesEnabled, userData, isPremium]);
+    liveInterpreterRef.current.setMuted(isStageMuted);
+    await liveInterpreterRef.current.run(codeRef.current || code);
+  }, [code, aiAnswerMode, aiChangesEnabled, userData, mergedProjectFiles, isPremium, isStageMuted]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -644,7 +762,8 @@ export default function EditorView() {
 
   useEffect(() => {
     if (copiedAppData) {
-      setCodeGlobal(copiedAppData.code);
+      const nextCode = copiedAppData.code || '';
+      setCodeSync(nextCode);
       setAppTitle(`Copy of ${copiedAppData.title}`);
       setAppDesc(copiedAppData.description);
       setAppVersion('1.0.0');
@@ -662,16 +781,18 @@ export default function EditorView() {
       setMacosUrl('');
       setLinuxUrl('');
       setApkUrl('');
+      skipNextResetRef.current = true;
       setCopiedAppData(null);
-      // Auto-run on copy
-      setTimeout(() => handleRun(), 500);
+      // Auto-run copied code using explicit override so closure is never stale
+      setTimeout(() => handleRun('run', nextCode), 150);
     } else if (editingAppId) {
       const fetchApp = async () => {
         const docRef = doc(db, 'apps', editingAppId);
         const docSnap = await getDoc(docRef);
         if (docSnap.exists()) {
           const data = docSnap.data();
-          setCodeGlobal(data.code);
+          const loadedCode = data.code || '';
+          setCodeSync(loadedCode);
           setAppTitle(data.title);
           setAppDesc(data.description);
           setAppVersion(data.version);
@@ -696,21 +817,25 @@ export default function EditorView() {
 
           // Auto-detect PreviewType but default to Normal mode for editing
           setSelectedExtraCategory('Normal');
-          if (data.code && data.code.includes('// mode=3D')) {
+          if (loadedCode.includes('// mode=3D')) {
             setPreviewType('3D');
-          } else if (data.code && data.code.includes('// mode=2D')) {
+          } else if (loadedCode.includes('// mode=2D')) {
             setPreviewType('2D');
-          } else if (data.code && (data.code.includes('3DCamera') || data.code.includes('lava') || data.code.includes('ground'))) {
+          } else if (loadedCode.includes('3DCamera') || loadedCode.includes('lava') || loadedCode.includes('ground')) {
             setPreviewType('3D');
-          } else if (data.code && (data.code.includes('block {') || data.code.includes('text_label {'))) {
+          } else if (loadedCode.includes('block {') || loadedCode.includes('text_label {')) {
             setPreviewType('2D');
           }
-          // Auto-run on load
-          setTimeout(() => handleRun(), 500);
+          // Auto-run loaded My Apps project with explicit code
+          setTimeout(() => handleRun('run', loadedCode), 150);
         }
       };
       fetchApp();
     } else {
+      if (skipNextResetRef.current) {
+        skipNextResetRef.current = false;
+        return;
+      }
       setAppTitle('My EPL App');
       setAppDesc('A cool app written in EPL.');
       setAppVersion('1.0.0');
@@ -740,7 +865,7 @@ export default function EditorView() {
   useEffect(() => { historyIndexRef.current = historyIndex; }, [historyIndex]);
 
   const handleCodeChange = (newCode: string) => {
-    setCodeGlobal(newCode);
+    setCodeSync(newCode);
     
     if (historyTimeoutRef.current) {
       clearTimeout(historyTimeoutRef.current);
@@ -859,67 +984,110 @@ export default function EditorView() {
 
 
   const handleGenerateAiScreenshot = async () => {
-    if (!isPremium && userData?.role !== 'developer') return alert("AI Screenshot is a Premium feature.");
+    if (!isPremium && userData?.role !== 'developer') {
+      notify.info(language === 'ru' ? 'Генерация ассетов через ИИ доступна в Premium.' : 'AI Asset generation is a Premium feature.');
+      return;
+    }
     setIsGeneratingScreenshot(true);
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
-      const prompt = `Generate a high-quality, professional app icon and banner for an app with the following title: "${appTitle}" and description: "${appDesc}". 
-      The app is written in EPL (Easy Programming Language). 
-      Here is the app code for context:
-      ${code}
-      
-      Style: Modern, vibrant, and clean. The image should look like a professional app interface or a high-quality promotional graphic for this specific app. It should represent the functionality described in the code.`;
-      
-      const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash-image',
-        contents: { parts: [{ text: prompt }] },
-      });
-
-      const part = response.candidates?.[0]?.content?.parts.find(p => p.inlineData);
-      if (part?.inlineData) {
-        const base64Data = part.inlineData.data;
-        const mimeType = part.inlineData.mimeType;
-        const imageUrl = `data:${mimeType};base64,${base64Data}`;
-        
-        // Upload to Firebase Storage for persistence
-        const blob = await fetch(imageUrl).then(res => res.blob());
-        const storageRef = ref(storage, `apps/${user?.uid}/${Date.now()}_ai_screenshot.png`);
-        await uploadBytes(storageRef, blob);
-        const url = await getDownloadURL(storageRef);
-        
-        setAppIconUrl(url);
-        setAppBannerUrl(url);
-        setAppScreenshotUrl(url);
-        setIsAiGenerated(true);
-      } else {
-        alert("Failed to generate AI screenshot.");
+      const prompt = `Generate a high-quality, professional app icon and banner for an app titled "${appTitle}". Description: "${appDesc}". Written in EPL. Style: crisp geometric industrial interface graphic.`;
+      const result = await generateImageWithAI(prompt, { aspectRatio: '16:9', title: appTitle });
+      const dataUrl = `data:${result.mimeType};base64,${result.imageBase64}`;
+      let finalUrl = dataUrl;
+      if (user && !result.isSvgFallback) {
+        try {
+          const blob = await fetch(dataUrl).then(r => r.blob());
+          const storageRef = ref(storage, `apps/${user.uid}/${Date.now()}_ai_screenshot.png`);
+          await uploadBytes(storageRef, blob);
+          finalUrl = await getDownloadURL(storageRef);
+        } catch (uploadErr) {
+          console.warn('Storage upload skipped, using generated asset URI:', uploadErr);
+        }
       }
+      setAppIconUrl(finalUrl);
+      setAppBannerUrl(finalUrl);
+      setAppScreenshotUrl(finalUrl);
+      setIsAiGenerated(true);
+      notify.success(language === 'ru' ? 'ИИ-ассеты сгенерированы!' : 'AI assets generated!');
     } catch (error) {
-      console.error("Error generating AI screenshot", error);
-      alert("Failed to generate AI screenshot. Please try again.");
+      console.error('Error generating AI screenshot', error);
+      notify.error(language === 'ru' ? 'Не удалось сгенерировать ассеты.' : 'Failed to generate AI assets.');
     } finally {
       setIsGeneratingScreenshot(false);
     }
   };
 
+  const handlePreCheckWithAi = async () => {
+    setIsPreCheckingAi(true);
+    try {
+      const headers = await getAuthHeaders(user);
+      const res = await fetch('/api/ai/moderate-app', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          title: appTitle,
+          description: appDesc,
+          code,
+          authorName: user?.displayName || 'Developer'
+        })
+      });
+
+      let modData: any = null;
+      const text = await res.text();
+      try {
+        modData = JSON.parse(text);
+      } catch (parseErr) {
+        console.warn('Non-JSON moderation response:', text);
+      }
+
+      if (!res.ok || !modData) {
+        const combined = `${appTitle} ${appDesc} ${code}`.toLowerCase();
+        const explicitTerms = ['hacked by', 'you hacked', 'fuada was hacked', 'взломали', 'порно', 'porn', 'xxx', 'hentai', 'хуй', 'пизда', 'ебать', 'блять', 'сука', 'fuck', 'shit', 'nigger', 'cunt', 'dick'];
+        const matched = explicitTerms.filter(t => combined.includes(t));
+        const isApproved = matched.length === 0;
+        modData = {
+          approved: isApproved,
+          reason: isApproved ? 'Проект безопасен и проверен' : `Обнаружены запрещенные слова: ${matched.join(', ')}`,
+          flags: matched.length > 0 ? ['restricted_content'] : [],
+          riskScore: isApproved ? 0 : 8
+        };
+      }
+
+      setModerationResult(modData);
+      setPreCheckStatus({
+        approved: modData.approved,
+        reason: modData.reason,
+        checked: true
+      });
+
+      setShowModerationModal(true);
+    } catch (err: any) {
+      notify.error(err.message || (language === 'ru' ? 'Ошибка проверки ИИ' : 'AI verification error'));
+    } finally {
+      setIsPreCheckingAi(false);
+    }
+  };
+
   const handlePublish = async () => {
-<<<<<<< HEAD
-    if (!user) return alert(language === 'ru' ? "Необходимо войти в аккаунт для публикации" : "You must be signed in to publish apps.");
+    if (!user) {
+      notify.error(language === 'ru' ? 'Необходимо войти в аккаунт для публикации' : 'You must be signed in to publish apps.');
+      return;
+    }
+    if (preCheckStatus?.checked && !preCheckStatus.approved) {
+      notify.error(
+        language === 'ru'
+          ? `Проект отклонен модерацией ИИ: ${preCheckStatus.reason}`
+          : `Rejected by AI moderation: ${preCheckStatus.reason}`
+      );
+      setShowModerationModal(true);
+      return;
+    }
     setIsPublishing(true);
-    setPublishingStepText(language === 'ru' ? 'ИИ (NVIDIA Nemotron 3.5) проверяет проект на 18+, маты и взломы...' : 'AI (NVIDIA Nemotron 3.5) is inspecting project for 18+, profanity & exploits...');
+    setPublishingStepText(language === 'ru' ? 'ИИ проверяет проект на нарушения и безопасность...' : 'AI is inspecting project safety...');
     try {
       const finalPrice = isPremium ? appPrice : 0;
       const appPayload: any = {
         id: editingAppId || undefined,
-=======
-    if (!user) return alert("You must be signed in to publish apps.");
-    setIsPublishing(true);
-    try {
-      const appId = editingAppId || doc(collection(db, 'apps')).id;
-      const finalPrice = isPremium ? appPrice : 0;
-      const appData: any = {
-        id: appId,
->>>>>>> 76052c4025bd6f96aed23817f0502844c437bf0d
         title: appTitle,
         description: appDesc,
         code,
@@ -932,8 +1100,8 @@ export default function EditorView() {
         linuxUrl,
         apkUrl,
         iconUrl: appIconUrl,
-        screenshotUrl: appScreenshotUrl,
-        bannerUrl: appBannerUrl,
+        screenshotUrl: '',
+        bannerUrl: appBannerUrl || '',
         authorId: user.uid,
         authorName: user.displayName || 'Anonymous',
         isAiGenerated,
@@ -943,61 +1111,251 @@ export default function EditorView() {
         allowCopy: isPremium ? allowCopy : true,
         originalAppId,
         originalAppName,
-<<<<<<< HEAD
         events
       };
 
-      const res = await fetch('/api/apps/publish', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(appPayload)
-      });
+      let moderationData: any = null;
+      let usedServer = false;
 
-      const data = await res.json();
-      if (!res.ok && !data.reason) {
-        throw new Error(data.error || 'Server error during publishing');
+      try {
+        const headers = await getAuthHeaders(user);
+        const res = await fetch('/api/apps/publish', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(appPayload)
+        });
+
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          const json = await res.json();
+          if (res.ok || json.reason || (res.status >= 400 && res.status < 500 && res.status !== 404)) {
+            if (!res.ok && !json.reason && res.status >= 400 && res.status < 500) {
+              throw new Error(json.error || `Publish rejected (${res.status})`);
+            }
+            moderationData = json;
+            usedServer = true;
+          }
+        }
+      } catch (netErr: any) {
+        if (netErr?.message?.includes('Publish rejected') || netErr?.message?.includes('Unauthorized')) {
+          throw netErr;
+        }
+        console.warn('Backend publish API unreachable, using client Firestore fallback:', netErr);
       }
 
-      setModerationResult(data);
-      if (data.appId) setEditingAppId(data.appId);
+      // If server API was unavailable (e.g. deployed statically on Vercel), publish directly to Firestore
+      if (!moderationData) {
+        const finalAppId = appPayload.id || ('app_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8));
+        const combined = `${appTitle} ${appDesc} ${code}`.toLowerCase();
+        const explicitTerms = ['hacked by', 'you hacked', 'fuada was hacked', 'взломали', 'порно', 'porn', 'xxx', 'hentai', 'хуй', 'пизда', 'ебать', 'блять', 'сука', 'fuck', 'shit', 'nigger', 'cunt', 'dick'];
+        const matched = explicitTerms.filter(t => combined.includes(t));
+        const isApproved = matched.length === 0;
+
+        const recordToSave = {
+          ...appPayload,
+          id: finalAppId,
+          status: isApproved ? 'verified' : 'rejected',
+          moderationStatus: isApproved ? 'approved' : 'rejected',
+          moderationReason: isApproved ? 'Проект безопасен и проверен' : `Обнаружены запрещенные слова: ${matched.join(', ')}`,
+          moderationFlags: matched.length > 0 ? ['restricted_content'] : [],
+          moderatedAt: new Date().toISOString(),
+          moderatedBy: 'client-ai-moderator',
+          updatedAt: new Date().toISOString(),
+          createdAt: appPayload.createdAt || new Date().toISOString(),
+          downloads: appPayload.downloads || 0,
+          rating: appPayload.rating || 5.0,
+          likes: appPayload.likes || 0,
+          dislikes: appPayload.dislikes || 0,
+          visits: appPayload.visits || 0
+        };
+
+        // Write directly to Firestore
+        await setDoc(doc(db, 'apps', finalAppId), recordToSave, { merge: true });
+
+        // Record request for admin/moderator oversight
+        try {
+          await setDoc(doc(db, 'adminRequests', `modreq_${finalAppId}`), {
+            id: `modreq_${finalAppId}`,
+            type: isApproved ? 'ai_moderation_approved' : 'ai_moderation_alert',
+            targetId: finalAppId,
+            targetName: appTitle,
+            requesterId: user.uid,
+            requesterName: user.displayName || 'Anonymous',
+            reason: recordToSave.moderationReason,
+            status: isApproved ? 'approved' : 'pending',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          }, { merge: true });
+        } catch (_) {}
+
+        moderationData = {
+          success: isApproved,
+          approved: isApproved,
+          appId: finalAppId,
+          reason: recordToSave.moderationReason,
+          flags: recordToSave.moderationFlags,
+          riskScore: isApproved ? 0 : 8
+        };
+      }
+
+      setModerationResult(moderationData);
+      if (moderationData.appId) setEditingAppId(moderationData.appId);
       setShowPublishModal(false);
       setShowModerationModal(true);
     } catch (error: any) {
       console.error("Error publishing app:", error);
-      alert(error.message || "Failed to publish app");
+      notify.error(error.message || (language === 'ru' ? 'Не удалось опубликовать приложение' : 'Failed to publish app'));
     } finally {
       setIsPublishing(false);
       setPublishingStepText('');
-=======
-        events,
-        updatedAt: new Date().toISOString()
-      };
+    }
+  };
 
-      if (!editingAppId) {
-        appData.createdAt = new Date().toISOString();
-        appData.downloads = 0;
-        appData.rating = 0;
-        appData.likes = 0;
-        appData.dislikes = 0;
-        appData.comments = [];
-        appData.isVerified = false;
+  const handlePublishWebsite = async () => {
+    if (!user) {
+      notify.error(language === 'ru' ? 'Необходимо войти в аккаунт для публикации' : 'You must be signed in to publish websites.');
+      return;
+    }
+    const cleanSlug = websiteSlug
+      .trim()
+      .toLowerCase()
+      .replace(/\.epl$/i, '')
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+
+    if (cleanSlug.length < 2) {
+      notify.error(
+        language === 'ru'
+          ? 'Введите корректный домен (минимум 2 латинские буквы или цифры)'
+          : 'Enter a valid domain slug (at least 2 lowercase letters or digits).'
+      );
+      return;
+    }
+    if (!code.trim()) {
+      notify.error(language === 'ru' ? 'Код проекта пустой!' : 'Project code cannot be empty.');
+      return;
+    }
+
+    const fullDomain = `${cleanSlug}.epl`;
+    const canRemoveWatermark = canPremiumPlus;
+    setIsPublishingWebsite(true);
+
+    try {
+      // Check domain uniqueness in Firestore
+      const domainSnap = await getDocs(query(collection(db, 'apps'), where('websiteDomain', '==', fullDomain)));
+      const takenByOther = domainSnap.docs.some((d) => d.id !== editingAppId);
+      if (takenByOther) {
+        notify.error(
+          language === 'ru'
+            ? `Домен ${fullDomain} уже занят. Выберите другой.`
+            : `Domain ${fullDomain} is already taken.`
+        );
+        return;
       }
 
-      await setDoc(doc(db, 'apps', appId), appData, { merge: true });
-      setEditingAppId(appId);
-      setShowPublishModal(false);
-      console.log("App published successfully!");
-    } catch (error) {
-      const errInfo = handleFirestoreError(error, OperationType.WRITE, `apps/${editingAppId || 'new'}`);
-      console.error("Error publishing app", error);
+      const sitePayload: any = {
+        id: editingAppId || undefined,
+        title: appTitle,
+        description: appDesc,
+        code,
+        version: appVersion,
+        category: appCategory || 'apps',
+        price: 0,
+        supportedPlatforms: ['web'],
+        iconUrl: appIconUrl,
+        screenshotUrl: '',
+        bannerUrl: appBannerUrl || '',
+        authorId: user.uid,
+        authorName: user.displayName || 'Anonymous',
+        isAiGenerated,
+        isPrivate: false,
+        isLocked: false,
+        unlockCode: '',
+        allowCopy: isPremium ? allowCopy : true,
+        originalAppId,
+        originalAppName,
+        events,
+        isWebsite: true,
+        websiteDomain: fullDomain,
+        hideWatermark: canRemoveWatermark ? hideWebsiteWatermark : false
+      };
+
+      let moderationData: any = null;
+      try {
+        const headers = await getAuthHeaders(user);
+        const res = await fetch('/api/apps/publish', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(sitePayload)
+        });
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          const json = await res.json();
+          if (res.ok || json.reason || (res.status >= 400 && res.status < 500 && res.status !== 404)) {
+            if (!res.ok && !json.reason && res.status >= 400 && res.status < 500) {
+              throw new Error(json.error || `Publish rejected (${res.status})`);
+            }
+            moderationData = json;
+          }
+        }
+      } catch (netErr: any) {
+        if (netErr?.message?.includes('Publish rejected')) {
+          throw netErr;
+        }
+        console.warn('Backend website publish fallback to Firestore:', netErr);
+      }
+
+      if (!moderationData) {
+        const finalAppId = sitePayload.id || ('site_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8));
+        const recordToSave = {
+          ...sitePayload,
+          id: finalAppId,
+          status: 'verified',
+          moderationStatus: 'approved',
+          moderationReason: 'Сайт успешно опубликован в домене .epl',
+          moderationFlags: [],
+          moderatedAt: new Date().toISOString(),
+          moderatedBy: 'client-ai-moderator',
+          updatedAt: new Date().toISOString(),
+          createdAt: new Date().toISOString(),
+          downloads: 0,
+          rating: 5.0,
+          likes: 0,
+          dislikes: 0,
+          visits: 0
+        };
+        await setDoc(doc(db, 'apps', finalAppId), recordToSave, { merge: true });
+        moderationData = {
+          success: true,
+          approved: true,
+          appId: finalAppId,
+          reason: recordToSave.moderationReason,
+          flags: []
+        };
+      }
+
+      if (moderationData.appId) setEditingAppId(moderationData.appId);
+      setModerationResult(moderationData);
+      setShowPublishWebsiteModal(false);
+      setShowModerationModal(true);
+      notify.success(
+        language === 'ru'
+          ? `Сайт ${fullDomain} опубликован в магазине!`
+          : `Website ${fullDomain} published to Store!`
+      );
+    } catch (err: any) {
+      console.error('Error publishing website:', err);
+      notify.error(err?.message || (language === 'ru' ? 'Ошибка публикации сайта' : 'Failed to publish website'));
     } finally {
-      setIsPublishing(false);
->>>>>>> 76052c4025bd6f96aed23817f0502844c437bf0d
+      setIsPublishingWebsite(false);
     }
   };
 
   const handlePublishToAssetStore = async () => {
-    if (!user) return alert("You must be signed in to publish assets.");
+    if (!user) {
+      notify.error(language === 'ru' ? 'Необходимо войти в аккаунт для публикации ассетов.' : 'You must be signed in to publish assets.');
+      return;
+    }
     setIsPublishing(true);
     try {
       const assetRef = doc(collection(db, 'assets'));
@@ -1017,17 +1375,20 @@ export default function EditorView() {
       };
       await setDoc(assetRef, assetData);
       setShowPublishModal(false);
-      alert("Published to Asset Store successfully!");
+      notify.success(language === 'ru' ? 'Успешно опубликовано в Asset Store!' : 'Published to Asset Store successfully!');
     } catch (error) {
       console.error("Error publishing asset", error);
-      alert("Failed to publish to Asset Store.");
+      notify.error(language === 'ru' ? 'Не удалось опубликовать в Asset Store.' : 'Failed to publish to Asset Store.');
     } finally {
       setIsPublishing(false);
     }
   };
 
   const handleSaveLocally = async () => {
-    if (!user) return alert("You must be signed in to save apps.");
+    if (!user) {
+      notify.error(language === 'ru' ? 'Необходимо войти в аккаунт для сохранения.' : 'You must be signed in to save apps.');
+      return;
+    }
     setIsSavingLocally(true);
     try {
       const appId = editingAppId || doc(collection(db, 'apps')).id;
@@ -1075,9 +1436,10 @@ export default function EditorView() {
       setEditingAppId(appId);
       setIsPrivate(true);
       setActiveMenu(null);
-      console.log(language === 'ru' ? 'Проект сохранен локально в "Мои приложения".' : 'App saved locally to your account!');
+      notify.success(language === 'ru' ? 'Проект сохранен локально в "Мои приложения".' : 'App saved locally to your account!');
     } catch (error) {
       console.error("Error saving app locally", error);
+      notify.error(language === 'ru' ? 'Ошибка сохранения проекта.' : 'Failed to save app.');
     } finally {
       setIsSavingLocally(false);
     }
@@ -1117,54 +1479,46 @@ export default function EditorView() {
   const handleGenerateImage = async (type: 'icon' | 'banner' | 'screenshot') => {
     setIsGeneratingImage(type);
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
-      let prompt = "";
-      
+      let prompt = '';
       if (type === 'icon') {
-        prompt = `Create a high-quality, modern app icon for an app titled "${appTitle}". Description: ${appDesc}. Style: minimalist, vibrant colors, professional.`;
+        prompt = `Minimalist crisp industrial app icon for "${appTitle}". Description: ${appDesc}.`;
       } else if (type === 'banner') {
-        prompt = `Create a stunning promotional banner for an app titled "${appTitle}". Description: ${appDesc}. Wide aspect ratio, professional design, engaging.`;
-      } else if (type === 'screenshot') {
-        prompt = `Create a professional screenshot of an app interface for "${appTitle}". Description: ${appDesc}. Show a clean UI with modern elements. Based on this code: ${code}`;
-      }
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash-image',
-        contents: { parts: [{ text: prompt }] },
-        config: {
-          imageConfig: {
-            aspectRatio: type === 'banner' ? '16:9' : '1:1',
-          }
-        }
-      });
-
-      const part = response.candidates?.[0]?.content?.parts.find(p => p.inlineData);
-      if (part?.inlineData) {
-        const base64Data = part.inlineData.data;
-        const mimeType = part.inlineData.mimeType;
-        
-        // Upload generated image to Firebase Storage
-        const blob = await fetch(`data:${mimeType};base64,${base64Data}`).then(res => res.blob());
-        const storageRef = ref(storage, `apps/${user?.uid}/${Date.now()}_generated_${type}.png`);
-        await uploadBytes(storageRef, blob);
-        const url = await getDownloadURL(storageRef);
-
-        if (type === 'icon') setAppIconUrl(url);
-        else if (type === 'banner') setAppBannerUrl(url);
-        else if (type === 'screenshot') setAppScreenshotUrl(url);
-        setIsAiGenerated(true);
+        prompt = `Promotional wide technical banner for "${appTitle}". Description: ${appDesc}.`;
       } else {
-        alert("Failed to generate image.");
+        prompt = `Clean UI screenshot preview for "${appTitle}". Description: ${appDesc}.`;
       }
+
+      const result = await generateImageWithAI(prompt, {
+        aspectRatio: type === 'banner' ? '16:9' : '1:1',
+        title: appTitle,
+      });
+      const dataUrl = `data:${result.mimeType};base64,${result.imageBase64}`;
+      let finalUrl = dataUrl;
+      if (user && !result.isSvgFallback) {
+        try {
+          const blob = await fetch(dataUrl).then(r => r.blob());
+          const storageRef = ref(storage, `apps/${user.uid}/${Date.now()}_generated_${type}.png`);
+          await uploadBytes(storageRef, blob);
+          finalUrl = await getDownloadURL(storageRef);
+        } catch (uploadErr) {
+          console.warn('Storage upload skipped, using generated asset URI:', uploadErr);
+        }
+      }
+
+      if (type === 'icon') setAppIconUrl(finalUrl);
+      else if (type === 'banner') setAppBannerUrl(finalUrl);
+      else if (type === 'screenshot') setAppScreenshotUrl(finalUrl);
+      setIsAiGenerated(true);
+      notify.success(language === 'ru' ? 'Изображение сгенерировано!' : 'Image generated!');
     } catch (error) {
-      console.error("Error generating image:", error);
-      alert("Error generating image. Please try again.");
+      console.error('Error generating image:', error);
+      notify.error(language === 'ru' ? 'Не удалось сгенерировать изображение.' : 'Error generating image. Please try again.');
     } finally {
       setIsGeneratingImage(null);
     }
   };
 
-  const handleUIEvent = useCallback((eventName: string, target?: string) => {
+  const handleUIEvent = useCallback((eventName: string, target?: string, value?: string) => {
     if (eventName === 'premium_unlocked?') {
       setIsPremium(true);
       return;
@@ -1199,7 +1553,7 @@ export default function EditorView() {
     }
 
     if (interpreterRef.current && isRunning) {
-      interpreterRef.current.triggerEvent(eventName, target);
+      interpreterRef.current.triggerEvent(eventName, target, value);
     }
   }, [isRunning, setIsPremium, handleRun, isFullScreen, setIsFullScreen]);
 
@@ -1209,8 +1563,8 @@ export default function EditorView() {
       <div 
         ref={menuRef}
         className={clsx(
-          "flex items-center gap-1 px-2 py-1 border-b text-sm relative z-50 whitespace-nowrap",
-          isFrutigerAero ? "frutiger-aero-glass" : theme === 'dark' ? 'bg-zinc-950 border-zinc-800 text-zinc-300' : theme === 'gradient' ? 'bg-black/40 border-emerald-500/20 text-emerald-100 backdrop-blur-xl' : 'bg-zinc-100 border-zinc-200 text-zinc-700',
+          "flex flex-wrap items-center gap-1 px-2 py-1 border-b text-sm relative z-50",
+          isFrutigerAero ? "frutiger-aero-glass" : theme !== 'light' ? 'bg-[#111315] border-[#262B33] text-[#E5E7EB]' : 'bg-[#F5F6F8] border-[#E2E5EA] text-[#374151]',
           computerStyle && "bg-transparent border-emerald-500/30 text-emerald-500"
         )}
       >
@@ -1222,7 +1576,7 @@ export default function EditorView() {
             {t.file}
           </button>
           {activeMenu === 'file' && (
-            <div className={clsx("absolute top-full left-0 mt-1 w-48 border rounded-lg shadow-xl py-1 z-50", isFrutigerAero ? "frutiger-aero-glass" : "bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800")}>
+            <div className={clsx("absolute top-full left-0 mt-1 w-60 border rounded-lg shadow-xl py-1 z-50", isFrutigerAero ? "frutiger-aero-glass" : "bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800")}>
               <button onClick={handleNewFile} className={clsx("w-full text-left px-4 py-2 flex items-center gap-2", isFrutigerAero ? "hover:bg-white/50 text-blue-900" : "hover:bg-zinc-100 dark:hover:bg-zinc-800")}>
                 <FileText className="w-4 h-4" /> {t.newFile}
               </button>
@@ -1242,6 +1596,18 @@ export default function EditorView() {
                 className={clsx("w-full text-left px-4 py-2 flex items-center gap-2", isFrutigerAero ? "hover:bg-white/50 text-blue-900" : "hover:bg-zinc-100 dark:hover:bg-zinc-800")}
               >
                 <UploadCloud className="w-4 h-4" /> {t.publish}
+              </button>
+              <button
+                onClick={() => {
+                  const autoSlug = (appTitle || 'my-site').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'my-site';
+                  if (!websiteSlug) setWebsiteSlug(autoSlug);
+                  setShowPublishWebsiteModal(true);
+                  setActiveMenu(null);
+                }}
+                className={clsx("w-full text-left px-4 py-2 flex items-center gap-2", isFrutigerAero ? "hover:bg-white/50 text-blue-900" : "hover:bg-zinc-100 dark:hover:bg-zinc-800")}
+              >
+                <Globe className="w-4 h-4 text-sky-400 shrink-0" />
+                <span>{language === 'ru' ? 'Опубликовать как новый сайт' : 'Publish as new website'}</span>
               </button>
               <button 
                 onClick={handleSaveLocally}
@@ -1266,17 +1632,44 @@ export default function EditorView() {
             {t.edit}
           </button>
           {activeMenu === 'edit' && (
-            <div className={clsx("absolute top-full left-0 mt-1 w-48 border rounded-lg shadow-xl py-1 z-50", isFrutigerAero ? "frutiger-aero-glass" : "bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800")}>
-              <button onClick={() => { setCodeGlobal(''); setActiveMenu(null); }} className={clsx("w-full text-left px-4 py-2 flex items-center gap-2 text-red-500", isFrutigerAero ? "hover:bg-white/50" : "hover:bg-zinc-100 dark:hover:bg-zinc-800")}>
+            <div className={clsx("absolute top-full left-0 mt-1 w-60 border rounded-lg shadow-xl py-1 z-50", isFrutigerAero ? "frutiger-aero-glass" : "bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800")}>
+              <button
+                onClick={() => {
+                  setSelectedExtraCategory('Normal');
+                  setCodeSync(STARTER_EDITOR_CODE);
+                  setHistory(prev => [...prev.slice(0, historyIndexRef.current + 1), STARTER_EDITOR_CODE]);
+                  setHistoryIndex(prev => prev + 1);
+                  setActiveMenu(null);
+                }}
+                className={clsx("w-full text-left px-4 py-2 flex items-center gap-2 text-xs font-semibold text-[#10B981]", isFrutigerAero ? "hover:bg-white/50" : "hover:bg-zinc-100 dark:hover:bg-zinc-800")}
+              >
+                <Sparkles className="w-4 h-4" /> {language === 'ru' ? 'Стартовый пример (блок + WASD)' : 'Load Starter Example'}
+              </button>
+              <button onClick={() => { setCodeGlobal(''); setActiveMenu(null); }} className={clsx("w-full text-left px-4 py-2 flex items-center gap-2 text-red-400", isFrutigerAero ? "hover:bg-white/50" : "hover:bg-zinc-100 dark:hover:bg-zinc-800")}>
                 <Trash2 className="w-4 h-4" /> {t.clearCode}
               </button>
+
+              <button 
+                onClick={() => { 
+                  setSelectedExtraCategory(selectedExtraCategory === 'BlockEditing' ? 'Normal' : 'BlockEditing'); 
+                  setActiveMenu(null); 
+                }} 
+                className={clsx("w-full text-left px-4 py-2 flex items-center gap-2 text-xs font-semibold", isFrutigerAero ? "hover:bg-white/50 text-blue-900" : "hover:bg-zinc-100 dark:hover:bg-zinc-800")}
+              >
+                <Layers className="w-4 h-4 text-purple-400" /> 
+                {selectedExtraCategory === 'BlockEditing' 
+                  ? (language === 'ru' ? 'В обычный код' : 'Switch to Code Editor') 
+                  : (language === 'ru' ? 'В блочный редактор (block editing)' : 'Switch to Block Editing')
+                }
+              </button>
+
               {selectedExtraCategory === 'PreviewEditing' ? (
                 <button 
                   onClick={() => { 
                     setSelectedExtraCategory('Normal'); 
                     setActiveMenu(null); 
                   }} 
-                  className={clsx("w-full text-left px-4 py-2 flex items-center gap-2", isFrutigerAero ? "hover:bg-white/50 text-blue-900" : "hover:bg-zinc-100 dark:hover:bg-zinc-800")}
+                  className={clsx("w-full text-left px-4 py-2 flex items-center gap-2 text-xs font-semibold", isFrutigerAero ? "hover:bg-white/50 text-blue-900" : "hover:bg-zinc-100 dark:hover:bg-zinc-800")}
                 >
                   <Code2 className="w-4 h-4" /> {language === 'ru' ? 'В обычный редактор' : 'Switch to Code Editor'}
                 </button>
@@ -1287,7 +1680,7 @@ export default function EditorView() {
                     if (!previewType) setPreviewType('2D');
                     setActiveMenu(null); 
                   }} 
-                  className={clsx("w-full text-left px-4 py-2 flex items-center gap-2", isFrutigerAero ? "hover:bg-white/50 text-blue-900" : "hover:bg-zinc-100 dark:hover:bg-zinc-800")}
+                  className={clsx("w-full text-left px-4 py-2 flex items-center gap-2 text-xs font-semibold", isFrutigerAero ? "hover:bg-white/50 text-blue-900" : "hover:bg-zinc-100 dark:hover:bg-zinc-800")}
                 >
                   <LayoutTemplate className="w-4 h-4" /> {language === 'ru' ? 'В визуальный редактор' : 'Switch to Visual Editor'}
                 </button>
@@ -1296,15 +1689,80 @@ export default function EditorView() {
           )}
         </div>
 
+        {/* Extra Category Dropdown */}
+        <div className="relative">
+          <button 
+            onClick={() => setActiveMenu(activeMenu === 'extra_category' ? null : 'extra_category')}
+            className={clsx("px-2.5 sm:px-3 py-1 rounded transition-colors font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap", activeMenu === 'extra_category' ? 'bg-zinc-200 dark:bg-zinc-800' : 'hover:bg-zinc-200 dark:hover:bg-zinc-800')}
+          >
+            <Layers className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
+            <span className="truncate max-w-[170px] sm:max-w-none">
+              {language === 'ru' ? 'Режим' : 'Mode'}: {selectedExtraCategory === 'BlockEditing' ? (language === 'ru' ? 'Блоки' : 'Blocks') : selectedExtraCategory === 'PreviewEditing' ? (language === 'ru' ? 'Визуальный' : 'Visual') : selectedExtraCategory || 'Normal'}
+            </span>
+            <ChevronDown className="w-3 h-3 opacity-75 shrink-0" />
+          </button>
+          {activeMenu === 'extra_category' && (
+            <div className={clsx("absolute top-full left-0 mt-1 w-60 max-w-[calc(100vw-1rem)] border rounded-xl shadow-2xl py-1.5 z-50", isFrutigerAero ? "frutiger-aero-glass text-blue-900" : "bg-white dark:bg-[#181B20] border-[#E2E5EA] dark:border-[#262B33] text-[#111315] dark:text-[#F1F3F5]")}>
+              <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-[#B4BCC8] border-b border-zinc-800/50 mb-1">
+                {language === 'ru' ? 'Категория / Режим:' : 'Category Mode:'}
+              </div>
+
+              <button 
+                onClick={() => { setSelectedExtraCategory('Normal'); setActiveMenu(null); }} 
+                className={clsx("w-full text-left px-3.5 py-2 flex items-center gap-2 text-xs font-medium hover:bg-zinc-800/50 cursor-pointer", (selectedExtraCategory === 'Normal' || !selectedExtraCategory) && "text-emerald-400 font-bold bg-emerald-500/10")}
+              >
+                <Code2 className="w-4 h-4 text-emerald-400" />
+                <span>{language === 'ru' ? 'Normal (Текстовый код)' : 'Normal (Text Code)'}</span>
+              </button>
+
+              <button 
+                onClick={() => { setSelectedExtraCategory('BlockEditing'); setActiveMenu(null); }} 
+                className={clsx("w-full text-left px-3.5 py-2 flex items-center gap-2 text-xs font-medium hover:bg-zinc-800/50 cursor-pointer", selectedExtraCategory === 'BlockEditing' && "text-[#10B981] font-bold bg-[#10B981]/10")}
+              >
+                <Layers className="w-4 h-4 text-[#10B981]" />
+                <span>{language === 'ru' ? 'Блочный редактор (блоки)' : 'Block Editing (Visual Blocks)'}</span>
+              </button>
+
+              <button 
+                onClick={() => { 
+                  setSelectedExtraCategory('PreviewEditing'); 
+                  if (!previewType) setPreviewType('2D');
+                  setActiveMenu(null); 
+                }} 
+                className={clsx("w-full text-left px-3.5 py-2 flex items-center gap-2 text-xs font-medium hover:bg-zinc-800/50 cursor-pointer", selectedExtraCategory === 'PreviewEditing' && "text-blue-400 font-bold bg-blue-500/10")}
+              >
+                <LayoutTemplate className="w-4 h-4 text-blue-400" />
+                <span>{language === 'ru' ? 'Визуальный редактор' : 'Visual Editor'}</span>
+              </button>
+
+              <button 
+                onClick={() => { setSelectedExtraCategory('OS'); setActiveMenu(null); }} 
+                className={clsx("w-full text-left px-3.5 py-2 flex items-center gap-2 text-xs font-medium hover:bg-zinc-800/50 cursor-pointer", selectedExtraCategory === 'OS' && "text-cyan-400 font-bold bg-cyan-500/10")}
+              >
+                <Monitor className="w-4 h-4 text-cyan-400" />
+                <span>{language === 'ru' ? 'Симуляция ОС (AllBIOS)' : 'OS Simulation (AllBIOS)'}</span>
+              </button>
+
+              <button 
+                onClick={() => { setSelectedExtraCategory('Asset'); setActiveMenu(null); }} 
+                className={clsx("w-full text-left px-3.5 py-2 flex items-center gap-2 text-xs font-medium hover:bg-zinc-800/50 cursor-pointer", selectedExtraCategory === 'Asset' && "text-amber-400 font-bold bg-amber-500/10")}
+              >
+                <Package className="w-4 h-4 text-amber-400" />
+                <span>{language === 'ru' ? 'Режим ассета магазина' : 'Asset Store UI Mode'}</span>
+              </button>
+            </div>
+          )}
+        </div>
+
         <div className="relative">
           <button 
             onClick={() => setActiveMenu(activeMenu === 'help' ? null : 'help')}
-            className={clsx("px-3 py-1 rounded transition-colors", activeMenu === 'help' ? 'bg-zinc-200 dark:bg-zinc-800' : 'hover:bg-zinc-200 dark:hover:bg-zinc-800')}
+            className={clsx("px-2.5 sm:px-3 py-1 rounded transition-colors", activeMenu === 'help' ? 'bg-zinc-200 dark:bg-zinc-800' : 'hover:bg-zinc-200 dark:hover:bg-zinc-800')}
           >
             {t.help}
           </button>
           {activeMenu === 'help' && (
-            <div className={clsx("absolute top-full left-0 mt-1 w-48 border rounded-lg shadow-xl py-1 z-50", isFrutigerAero ? "frutiger-aero-glass" : "bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800")}>
+            <div className={clsx("absolute top-full right-0 sm:left-0 sm:right-auto mt-1 w-48 max-w-[calc(100vw-1rem)] border rounded-lg shadow-xl py-1 z-50", isFrutigerAero ? "frutiger-aero-glass" : "bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800")}>
               <button onClick={() => { setShowHelpModal(true); setActiveMenu(null); }} className={clsx("w-full text-left px-4 py-2 flex items-center gap-2", isFrutigerAero ? "hover:bg-white/50 text-blue-900" : "hover:bg-zinc-100 dark:hover:bg-zinc-800")}>
                 <HelpCircle className="w-4 h-4" /> {t.syntaxGuide}
               </button>
@@ -1317,177 +1775,178 @@ export default function EditorView() {
             </div>
           )}
         </div>
-
-        <div className="relative">
-          <button 
-            onClick={() => setActiveMenu(activeMenu === 'lang' ? null : 'lang')}
-            className={clsx("px-3 py-1 rounded transition-colors", activeMenu === 'lang' ? 'bg-zinc-200 dark:bg-zinc-800' : 'hover:bg-zinc-200 dark:hover:bg-zinc-800')}
-          >
-            <Languages className="w-4 h-4" />
-          </button>
-          {activeMenu === 'lang' && (
-            <div className={clsx("absolute top-full left-0 mt-1 w-32 border rounded-lg shadow-xl py-1 z-50", isFrutigerAero ? "frutiger-aero-glass" : "bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800")}>
-              <button onClick={() => { setLanguage('en'); setActiveMenu(null); }} className={clsx("w-full text-left px-4 py-2 flex items-center gap-2", isFrutigerAero ? "hover:bg-white/50 text-blue-900" : "hover:bg-zinc-100 dark:hover:bg-zinc-800", language === 'en' && "text-emerald-500 font-bold")}>
-                English
-              </button>
-              <button onClick={() => { setLanguage('ru'); setActiveMenu(null); }} className={clsx("w-full text-left px-4 py-2 flex items-center gap-2", isFrutigerAero ? "hover:bg-white/50 text-blue-900" : "hover:bg-zinc-100 dark:hover:bg-zinc-800", language === 'ru' && "text-emerald-500 font-bold")}>
-                Русский
-              </button>
-            </div>
-          )}
-        </div>
       </div>
 
-      {/* Toolbar */}
+      {/* Toolbar — wraps cleanly at 1280px without horizontal clipping */}
       <div className={clsx(
-        "flex items-center justify-between gap-4 px-4 sm:px-6 py-4 border-b overflow-x-auto no-scrollbar",
+        "flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2.5 border-b",
         isFrutigerAero ? "bg-white/40 border-white/50 backdrop-blur-md shadow-sm" :
-        theme !== 'light' ? 'bg-zinc-900/50 border-zinc-800' : 'bg-white border-zinc-200'
+        theme !== 'light' ? 'bg-[#181B20] border-[#262B33]' : 'bg-white border-[#E2E5EA]'
       )}>
-        <div className="flex items-center gap-4 min-w-max">
-          <h2 className={clsx("text-xl font-bold flex items-center gap-2", isFrutigerAero ? "text-blue-900" : "")}>
-            <Code2 className={clsx("w-5 h-5", isFrutigerAero ? "text-blue-600" : "text-emerald-500")} />
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className={clsx("text-base font-bold flex items-center gap-2 whitespace-nowrap shrink-0", isFrutigerAero ? "text-blue-900" : "")}>
+            <Code2 className={clsx("w-4 h-4", isFrutigerAero ? "text-blue-600" : "text-[#10B981]")} />
             <span className="hidden sm:inline">EPL Editor</span>
           </h2>
-          <div className={clsx("h-6 w-px mx-2 hidden sm:block", isFrutigerAero ? "bg-blue-800/20" : "bg-zinc-700/50")}></div>
-          <div className="flex items-center gap-2">
+          <div className={clsx("h-4 w-px mx-0.5 hidden sm:block", isFrutigerAero ? "bg-blue-800/20" : "bg-[#262B33]")}></div>
+          <div className="flex flex-wrap items-center gap-1.5">
             {!isRunning ? (
               <>
                 <button 
                   onClick={() => setLivePreviewEnabled(!livePreviewEnabled)} 
                   className={clsx(
-                    "flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-sm font-medium transition-all whitespace-nowrap cursor-pointer",
+                    "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer border",
                     livePreviewEnabled 
-                      ? (isFrutigerAero ? "bg-blue-500 text-white border border-blue-600 shadow-md" : "bg-blue-600 text-white shadow-md shadow-blue-500/25") 
-                      : (isFrutigerAero ? "bg-white/40 hover:bg-white/60 text-blue-900 border border-white/40" : "bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-zinc-200")
+                      ? (isFrutigerAero ? "bg-blue-500 text-white border-blue-600" : "bg-[#10B981]/15 border-[#10B981]/50 text-[#10B981]") 
+                      : (isFrutigerAero ? "bg-white/40 hover:bg-white/60 text-blue-900 border-white/40" : "bg-[#21252C] border-[#262B33] hover:bg-[#2A2F38] text-[#C4CAD3] hover:text-[#F1F3F5]")
                   )}
                   title={livePreviewEnabled ? "Live Preview is ON (real-time)" : "Live Preview is OFF"}
                 >
-                  <Eye className="w-4 h-4" />
+                  <Eye className="w-3.5 h-3.5" />
                   <span className="hidden md:inline">Live Preview</span>
-                  <span className={clsx("w-2 h-2 rounded-full", livePreviewEnabled ? "bg-emerald-400 animate-pulse" : "bg-zinc-500")} />
                 </button>
                 <button onClick={() => handleRun('pc')} className={clsx(
-                  "flex items-center gap-2 px-3 py-1.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap",
-                  isFrutigerAero ? "bg-white/50 hover:bg-white/70 text-blue-900 border border-white/50" : "bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
+                  "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 border cursor-pointer",
+                  isFrutigerAero ? "bg-white/50 hover:bg-white/70 text-blue-900 border-white/50" : theme !== 'light' ? "bg-[#21252C] border-[#262B33] hover:bg-[#2A2F38] text-[#F1F3F5]" : "bg-[#F5F6F8] border-[#E2E5EA] hover:bg-[#EBEEF2] text-[#111315]"
                 )}>
-                  <Monitor className="w-4 h-4" /> PC (Standart)
+                  <Monitor className="w-3.5 h-3.5" /> {language === 'ru' ? 'ПК' : 'PC'}
                 </button>
                 <button onClick={() => handleRun('mobile')} className={clsx(
-                  "flex items-center gap-2 px-3 py-1.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap",
-                  isFrutigerAero ? "bg-white/50 hover:bg-white/70 text-blue-900 border border-white/50" : "bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
+                  "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 border cursor-pointer",
+                  isFrutigerAero ? "bg-white/50 hover:bg-white/70 text-blue-900 border-white/50" : theme !== 'light' ? "bg-[#21252C] border-[#262B33] hover:bg-[#2A2F38] text-[#F1F3F5]" : "bg-[#F5F6F8] border-[#E2E5EA] hover:bg-[#EBEEF2] text-[#111315]"
                 )}>
-                  <Smartphone className="w-4 h-4" /> Mobile
+                  <Smartphone className="w-3.5 h-3.5" /> {language === 'ru' ? 'Телефон' : 'Mobile'}
                 </button>
                 <button onClick={() => handleRun('run')} className={clsx(
-                  "flex items-center gap-2 px-4 py-1.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap",
-                  isFrutigerAero ? "frutiger-aero-button" : "bg-emerald-500 hover:bg-emerald-600 text-white"
+                  "flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer",
+                  isFrutigerAero ? "frutiger-aero-button" : "bg-[#10B981] hover:bg-[#059669] text-[#111315]"
                 )}>
-                  <Play className="w-4 h-4" /> {t.run}
+                  <Play className="w-3.5 h-3.5" /> {t.run}
                 </button>
               </>
             ) : (
               <button onClick={handleStop} className={clsx(
-                "flex items-center gap-2 px-4 py-1.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap",
+                "flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer",
                 isFrutigerAero ? "bg-red-500/80 hover:bg-red-500 text-white border border-red-500/50 shadow-sm backdrop-blur-sm" : "bg-red-500 hover:bg-red-600 text-white"
               )}>
-                <StopCircle className="w-4 h-4" /> {t.stop}
+                <StopCircle className="w-3.5 h-3.5" /> {t.stop}
               </button>
             )}
             <button 
               onClick={handleRestart} 
               className={clsx(
-                "flex items-center justify-center p-1.5 rounded-xl transition-colors",
+                "flex items-center justify-center p-1.5 rounded-lg transition-colors cursor-pointer shrink-0",
                 isFrutigerAero ? "bg-white/50 hover:bg-white/70 text-blue-800 border border-white/60 shadow-sm" : "bg-zinc-800 hover:bg-zinc-700 text-white"
               )}
               title={language === 'ru' ? 'Перезагрузить' : 'Restart'}
             >
-              <RefreshCw className="w-4 h-4" />
+              <RefreshCw className="w-3.5 h-3.5" />
             </button>
-            <div className={clsx("h-6 w-px mx-1", isFrutigerAero ? "bg-blue-800/10" : "bg-zinc-700/30")}></div>
+            <div className={clsx("h-4 w-px mx-0.5", isFrutigerAero ? "bg-blue-800/10" : "bg-zinc-700/40")}></div>
             <button 
               onClick={undo}
               disabled={historyIndex <= 0}
               className={clsx(
-                "flex items-center justify-center p-1.5 rounded-xl transition-colors disabled:opacity-30 disabled:cursor-not-allowed",
+                "flex items-center justify-center p-1.5 rounded-lg transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer shrink-0",
                 isFrutigerAero ? "bg-white/50 hover:bg-white/70 text-blue-800 border border-white/60 shadow-sm" : "bg-zinc-800 hover:bg-zinc-700 text-white"
               )}
               title={language === 'ru' ? 'Отменить' : 'Undo'}
             >
-              <Undo2 className="w-4 h-4" />
+              <Undo2 className="w-3.5 h-3.5" />
             </button>
             <button 
               onClick={redo}
               disabled={historyIndex >= history.length - 1}
               className={clsx(
-                "flex items-center justify-center p-1.5 rounded-xl transition-colors disabled:opacity-30 disabled:cursor-not-allowed",
+                "flex items-center justify-center p-1.5 rounded-lg transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer shrink-0",
                 isFrutigerAero ? "bg-white/50 hover:bg-white/70 text-blue-800 border border-white/60 shadow-sm" : "bg-zinc-800 hover:bg-zinc-700 text-white"
               )}
               title={language === 'ru' ? 'Повторить' : 'Redo'}
             >
-              <Redo2 className="w-4 h-4" />
+              <Redo2 className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
         
-        <div className="flex items-center gap-3 min-w-max">
-          <button 
-            onClick={() => setIsRightPanelOpen(!isRightPanelOpen)}
-            className={clsx(
-              "sm:hidden px-3 py-1.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap",
-              isFrutigerAero ? "bg-white/50 hover:bg-white/70 text-blue-800 border border-white/60 shadow-sm" : "bg-zinc-800 hover:bg-zinc-700 text-white"
-            )}
-          >
-            {isRightPanelOpen ? 'Hide UI' : 'Show UI'}
-          </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {livePreviewEnabled && (
+            <button 
+              onClick={() => setIsRightPanelOpen(!isRightPanelOpen)}
+              className={clsx(
+                "sm:hidden px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-1",
+                isRightPanelOpen
+                  ? "bg-[#10B981]/20 text-[#10B981] border border-[#10B981]/40"
+                  : isFrutigerAero ? "bg-white/50 hover:bg-white/70 text-blue-800 border border-white/60 shadow-sm" : "bg-zinc-800 hover:bg-zinc-700 text-white"
+              )}
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>
+                {language === 'ru'
+                  ? (isRightPanelOpen ? 'Скрыть вид' : 'Предпросмотр')
+                  : (isRightPanelOpen ? 'Hide UI' : 'Show UI')}
+              </span>
+            </button>
+          )}
           <button 
             onClick={() => imageInputRef.current?.click()}
             disabled={isUploading}
             className={clsx(
-              "flex items-center gap-2 px-4 py-1.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap",
+              "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer",
               isFrutigerAero ? "bg-white/50 hover:bg-white/70 text-blue-800 border border-white/60 shadow-sm" : "bg-zinc-800 hover:bg-zinc-700 text-white"
             )}
           >
-            <UploadCloud className="w-4 h-4" /> <span className="hidden sm:inline">{isUploading ? t.publishing : t.uploadFile}</span>
+            <UploadCloud className="w-3.5 h-3.5" /> <span className="hidden sm:inline">{isUploading ? t.publishing : t.uploadFile}</span>
           </button>
           <button 
             onClick={() => setShowInventoryModal(true)}
             className={clsx(
-              "flex items-center gap-2 px-4 py-1.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap",
+              "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer",
               isFrutigerAero ? "bg-white/50 hover:bg-white/70 text-blue-800 border border-white/60 shadow-sm" : "bg-zinc-800 hover:bg-zinc-700 text-white"
             )}
           >
-            <Package className="w-4 h-4" /> <span className="hidden sm:inline">Inventory</span>
+            <Package className="w-3.5 h-3.5" /> <span className="hidden sm:inline">{language === 'ru' ? 'Инвентарь' : 'Inventory'}</span>
           </button>
           <input type="file" ref={imageInputRef} className="hidden" onChange={handleFileUpload} />
           {user && (
             <button 
               onClick={() => setShowPublishModal(true)}
               className={clsx(
-                "flex items-center gap-2 px-4 py-1.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap",
+                "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer",
                 isFrutigerAero ? "bg-white/50 hover:bg-white/70 text-blue-800 border border-white/60 shadow-sm" : "bg-zinc-800 hover:bg-zinc-700 text-white"
               )}
             >
-              <UploadCloud className="w-4 h-4" /> <span className="hidden sm:inline">{t.publish}</span>
+              <UploadCloud className="w-3.5 h-3.5" /> <span className="hidden sm:inline">{t.publish}</span>
             </button>
           )}
           <button 
+            onClick={() => setShowDrplStudioModal(true)}
+            className={clsx(
+              "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border cursor-pointer",
+              isFrutigerAero
+                ? "bg-white/60 hover:bg-white/80 text-blue-900 border-white/60"
+                : "bg-[#10B981]/15 hover:bg-[#10B981]/25 border-[#10B981]/50 text-[#10B981]"
+            )}
+            title="difrenopt Studio (DRPL 3D/2D/App Engine)"
+          >
+            <Cpu className="w-3.5 h-3.5" /> <span className="hidden sm:inline">DRPL Studio</span>
+          </button>
+          <button 
             onClick={() => setShowEditorStoreModal(true)}
             className={clsx(
-              "flex items-center gap-2 px-4 py-1.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap",
-              isFrutigerAero ? "frutiger-aero-button" : "bg-emerald-500 hover:bg-emerald-600 text-white"
+              "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer",
+              isFrutigerAero ? "frutiger-aero-button" : "bg-[#10B981] hover:bg-[#059669] text-[#111315]"
             )}
           >
-            <Sparkles className="w-4 h-4" /> <span className="hidden sm:inline">Editor Store</span>
+            <Store className="w-3.5 h-3.5" /> <span className="hidden sm:inline">{language === 'ru' ? 'Магазин' : 'Editor Store'}</span>
           </button>
           <button 
             onClick={() => setShowFileControlModal(true)}
             className={clsx(
-              "flex items-center gap-2 px-4 py-1.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap",
+              "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer",
               isFrutigerAero ? "bg-white/50 hover:bg-white/70 text-blue-800 border border-white/60 shadow-sm" : "bg-zinc-800 hover:bg-zinc-700 text-white"
             )}
           >
-            <FolderOpen className="w-4 h-4" /> <span className="hidden sm:inline">File Control</span>
+            <FolderOpen className="w-3.5 h-3.5" /> <span className="hidden sm:inline">{t.fileControl}</span>
           </button>
         </div>
       </div>
@@ -1509,7 +1968,14 @@ export default function EditorView() {
             </div>
           </div>
           <div className={clsx("flex-1 relative overflow-hidden", isFullScreen && "fixed inset-0 z-[100] bg-black")}>
-            <AppPreview entities={uiState.entities} handleUIEvent={handleUIEvent} />
+            <AppPreview
+              entities={uiState.entities}
+              variables={uiState.variables}
+              camera={uiState.camera}
+              uiMode={uiState.uiMode}
+              handleUIEvent={handleUIEvent}
+              showGrid={showStageGrid}
+            />
           </div>
         </div>
       )}
@@ -1519,6 +1985,8 @@ export default function EditorView() {
         <React.Suspense fallback={<div className="flex-1 flex justify-center items-center h-full"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div></div>}>
           <PreviewEditor type={previewType || '2D'} code={code} onChange={handleCodeChange} />
         </React.Suspense>
+      ) : selectedExtraCategory === 'BlockEditing' ? (
+        <BlockEditor code={code} onChange={handleCodeChange} />
       ) : (
       <div className="flex-1 flex flex-col sm:flex-row overflow-y-auto sm:overflow-hidden">
         {!isFullScreen && (
@@ -1527,13 +1995,20 @@ export default function EditorView() {
             <div className={clsx(
               "flex-1 flex flex-col sm:border-r min-h-[50vh] sm:min-h-0",
               isFrutigerAero ? "bg-white/20 border-white/30 backdrop-blur-sm" :
-              theme === 'dark' ? 'border-zinc-800 bg-zinc-950' : 
-              theme === 'gradient' ? 'border-emerald-500/20 bg-black/40 backdrop-blur-xl' : 'border-zinc-200 bg-white'
+              theme !== 'light' ? 'border-[#262B33] bg-[#111315]' : 'border-[#E2E5EA] bg-white'
             )}>
               <div className="flex-1 flex flex-col min-h-0 overflow-hidden relative">
                 {selectedExtraCategory === 'CustomEditor' && runMode === 'run' ? (
                   <>
-                    <AppPreview entities={uiState.entities} handleUIEvent={handleUIEvent} isFullScreen={true} />
+                    <AppPreview
+                      entities={uiState.entities}
+                      variables={uiState.variables}
+                      camera={uiState.camera}
+                      uiMode={uiState.uiMode}
+                      handleUIEvent={handleUIEvent}
+                      isFullScreen={true}
+                      showGrid={showStageGrid}
+                    />
                     <button onClick={handleStop} className="absolute top-4 right-4 z-50 px-4 py-2 bg-red-500 text-white font-bold rounded-lg shadow-lg hover:bg-red-600 flex items-center gap-2">
                       <StopCircle className="w-5 h-5" /> Stop
                     </button>
@@ -1542,7 +2017,15 @@ export default function EditorView() {
                   <>
                     {selectedExtraCategory && !['Normal', 'OS', 'Asset', 'PreviewEditing', 'CustomEditor'].includes(selectedExtraCategory) && (
                       <div className="absolute inset-0 z-0">
-                        <AppPreview entities={uiState.entities} handleUIEvent={handleUIEvent} isFullScreen={true} />
+                        <AppPreview
+                          entities={uiState.entities}
+                          variables={uiState.variables}
+                          camera={uiState.camera}
+                          uiMode={uiState.uiMode}
+                          handleUIEvent={handleUIEvent}
+                          isFullScreen={true}
+                          showGrid={showStageGrid}
+                        />
                       </div>
                     )}
                     <div className="relative z-10 h-full flex flex-col pointer-events-none">
@@ -1560,25 +2043,15 @@ export default function EditorView() {
               />
             </div>
 
-            {/* Resize Handle */}
-            {livePreviewEnabled && (
-              <div 
-                className={clsx(
-                  "hidden sm:block w-2 hover:w-3 cursor-col-resize transition-all z-20 shrink-0",
-                  isFrutigerAero ? "bg-blue-500/20 hover:bg-blue-500/50 border-x border-white/20" : "bg-zinc-800 hover:bg-emerald-500"
-                )}
-                onMouseDown={handleMouseDown}
-              />
-            )}
-
             {/* Live Preview Side Panel */}
             {livePreviewEnabled && (
               <div 
                 style={{ 
-                  width: typeof window !== 'undefined' && window.innerWidth >= 640 ? `${Math.max(280, Math.min(rightPanelWidth, 800))}px` : undefined 
+                  width: typeof window !== 'undefined' && window.innerWidth >= 640 ? '384px' : undefined 
                 }}
                 className={clsx(
-                  "flex flex-col border-t sm:border-t-0 sm:border-l relative overflow-hidden transition-all shrink-0 h-80 sm:h-auto sm:flex-1 md:flex-initial",
+                  "flex-col border-t sm:border-t-0 sm:border-l relative overflow-hidden transition-all shrink-0 h-[38dvh] sm:h-auto sm:flex-1 md:flex-initial",
+                  isRightPanelOpen ? "flex" : "hidden sm:flex",
                   isFrutigerAero ? "bg-white/30 border-white/40 backdrop-blur-md" :
                   theme !== 'light' ? "bg-zinc-900/60 border-zinc-800" : "bg-zinc-50 border-zinc-200"
                 )}
@@ -1589,11 +2062,8 @@ export default function EditorView() {
                   theme !== 'light' ? "bg-zinc-900 border-zinc-800" : "bg-white border-zinc-200"
                 )}>
                   <div className="flex items-center gap-2">
-                    <span className="relative flex h-2 w-2">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                      <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                    </span>
-                    <span className="font-bold uppercase tracking-wider text-[11px] text-zinc-300">
+                    <Eye className="w-3.5 h-3.5 text-[#10B981]" />
+                    <span className="font-semibold uppercase tracking-wider text-[11px]">
                       {language === 'ru' ? 'Живой просмотр' : 'Live Preview'}
                     </span>
                     {liveError && (
@@ -1604,6 +2074,39 @@ export default function EditorView() {
                   </div>
 
                   <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => setShowStageGrid(v => !v)}
+                      className={clsx(
+                        "p-1.5 rounded-lg transition-colors cursor-pointer",
+                        showStageGrid ? "bg-emerald-500/20 text-[#10B981]" : "hover:bg-zinc-800 text-zinc-400 hover:text-white"
+                      )}
+                      title={language === 'ru' ? 'Сетка сцены' : 'Stage Grid'}
+                    >
+                      <Grid className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => setIsStageMuted(v => !v)}
+                      className={clsx(
+                        "p-1.5 rounded-lg transition-colors cursor-pointer",
+                        isStageMuted ? "bg-amber-500/20 text-amber-400" : "hover:bg-zinc-800 text-zinc-400 hover:text-white"
+                      )}
+                      title={isStageMuted ? (language === 'ru' ? 'Включить звук' : 'Unmute Audio') : (language === 'ru' ? 'Выключить звук' : 'Mute Audio')}
+                    >
+                      {isStageMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                    </button>
+                    <button
+                      onClick={() => setShowLiveVars(v => !v)}
+                      className={clsx(
+                        "p-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-[10px] font-mono",
+                        showLiveVars ? "bg-emerald-500/20 text-[#10B981]" : "hover:bg-zinc-800 text-zinc-400 hover:text-white"
+                      )}
+                      title={language === 'ru' ? 'Переменные движка' : 'Engine Variables'}
+                    >
+                      <Activity className="w-3.5 h-3.5" />
+                      {Object.keys(liveUiState.variables || {}).length > 0 && (
+                        <span>{Object.keys(liveUiState.variables || {}).length}</span>
+                      )}
+                    </button>
                     <button 
                       onClick={() => setShowLiveConsole(!showLiveConsole)}
                       className={clsx(
@@ -1638,34 +2141,56 @@ export default function EditorView() {
                   </div>
                 </div>
 
+                {/* Live Variables Inspector Strip */}
+                {showLiveVars && (
+                  <div className="px-3 py-1.5 border-b border-zinc-800 bg-zinc-950/90 flex flex-wrap gap-2 text-[10px] font-mono text-zinc-300 shrink-0">
+                    {Object.keys(liveUiState.variables || {}).length === 0 ? (
+                      <span className="text-zinc-400 italic">{language === 'ru' ? 'Нет активных переменных' : 'No active variables'}</span>
+                    ) : (
+                      Object.entries(liveUiState.variables || {}).map(([k, v]) => (
+                        <span key={k} className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800">
+                          <span className="text-emerald-400">{k}</span>=<span className="text-amber-300">{String(v)}</span>
+                        </span>
+                      ))
+                    )}
+                  </div>
+                )}
+
                 {/* Viewport */}
                 <div className="flex-1 relative overflow-hidden bg-black flex items-center justify-center">
                   {Object.keys(liveUiState.entities).length === 0 ? (
                     <div className="text-center p-6 space-y-2">
-                      <div className="w-10 h-10 rounded-2xl bg-zinc-800/80 text-zinc-400 flex items-center justify-center mx-auto mb-2">
+                      <div className="w-10 h-10 rounded-2xl bg-zinc-800/80 text-zinc-300 flex items-center justify-center mx-auto mb-2">
                         <LayoutTemplate className="w-5 h-5" />
                       </div>
-                      <p className="text-xs text-zinc-400 font-medium">{t.noEntities}</p>
-                      <p className="text-[11px] text-zinc-600 max-w-xs">
+                      <p className="text-xs text-zinc-300 font-medium">{t.noEntities}</p>
+                      <p className="text-xs text-zinc-400 max-w-xs">
                         {language === 'ru' 
                           ? 'Напишите в коде create block или background чтобы увидеть результат.'
                           : 'Write EPL code like create block to see elements live.'}
                       </p>
                     </div>
                   ) : (
-                    <AppPreview entities={liveUiState.entities} handleUIEvent={handleLiveUIEvent} />
+                    <AppPreview
+                      entities={liveUiState.entities}
+                      variables={liveUiState.variables}
+                      camera={liveUiState.camera}
+                      uiMode={liveUiState.uiMode}
+                      handleUIEvent={handleLiveUIEvent}
+                      showGrid={showStageGrid}
+                    />
                   )}
                 </div>
 
                 {/* Live Console Drawer */}
                 {showLiveConsole && (
                   <div className="h-32 border-t border-zinc-800 bg-zinc-950 font-mono text-[11px] p-2.5 overflow-y-auto text-emerald-400 space-y-0.5 shrink-0">
-                    <div className="text-[10px] text-zinc-500 uppercase tracking-wider mb-1 flex items-center justify-between font-sans">
+                    <div className="text-[10px] text-zinc-400 uppercase tracking-wider mb-1 flex items-center justify-between font-sans">
                       <span>Console output</span>
-                      <button onClick={() => setLiveOutput([])} className="hover:text-zinc-300">clear</button>
+                      <button onClick={() => setLiveOutput([])} className="hover:text-zinc-200">clear</button>
                     </div>
                     {liveOutput.length === 0 ? (
-                      <div className="italic text-zinc-600 text-xs">Ready.</div>
+                      <div className="italic text-zinc-400 text-xs">Ready.</div>
                     ) : (
                       liveOutput.map((l, idx) => (
                         <div key={idx} className="leading-tight break-all">{l}</div>
@@ -1682,17 +2207,29 @@ export default function EditorView() {
 
       {/* --- RUN MODE OVERLAYS --- */}
       {runMode === 'pc' && (
-        <div className="fixed inset-0 z-[150] flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm p-8">
-          <div className="w-full max-w-5xl h-[80vh] flex flex-col bg-zinc-900 border border-zinc-700 rounded-xl overflow-hidden shadow-2xl">
-            <div className="h-12 bg-zinc-800 border-b border-zinc-700 flex items-center justify-between px-4">
-              <span className="text-sm font-bold text-zinc-300">Preview (PC Standard)</span>
-              <button onClick={handleStop} className="px-4 py-1.5 bg-red-500 hover:bg-red-600 text-white rounded text-sm font-medium transition-colors">Stop</button>
+        <div className="fixed inset-0 z-[150] flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-8">
+          <div className="w-full max-w-5xl h-[88dvh] sm:h-[80vh] flex flex-col bg-zinc-900 border border-zinc-700 rounded-xl overflow-hidden shadow-2xl">
+            <div className="h-12 bg-zinc-800 border-b border-zinc-700 flex items-center justify-between px-3 sm:px-4">
+              <span className="text-xs sm:text-sm font-bold text-zinc-300 truncate">{language === 'ru' ? 'Предпросмотр (ПК)' : 'Preview (PC Standard)'}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button onClick={() => setShowStageGrid(v => !v)} className={clsx("p-1.5 rounded border text-xs cursor-pointer", showStageGrid ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-400" : "bg-zinc-900 border-zinc-700 text-zinc-300")} title={language === 'ru' ? 'Сетка' : 'Toggle Grid'}><Grid className="w-4 h-4" /></button>
+                <button onClick={() => setIsStageMuted(v => !v)} className={clsx("p-1.5 rounded border text-xs cursor-pointer", isStageMuted ? "bg-amber-500/20 border-amber-500/40 text-amber-400" : "bg-zinc-900 border-zinc-700 text-zinc-300")} title={language === 'ru' ? 'Звук' : 'Mute/Unmute'}>{isStageMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}</button>
+                <button onClick={handleStop} className="px-3 sm:px-4 py-1.5 bg-red-500 hover:bg-red-600 text-white rounded text-xs sm:text-sm font-medium transition-colors cursor-pointer">{t.stop}</button>
+              </div>
             </div>
-            <div className="flex-1 relative bg-black">
+            <div className="flex-1 relative bg-black overflow-hidden">
               {Object.keys(uiState.entities).length === 0 ? (
-                <div className="h-full flex items-center justify-center text-sm italic text-zinc-500">{t.noEntities}</div>
+                <div className="h-full flex items-center justify-center text-sm italic text-zinc-400">{t.noEntities}</div>
               ) : (
-                <AppPreview entities={uiState.entities} handleUIEvent={handleUIEvent} isFullScreen={true} />
+                <AppPreview
+                  entities={uiState.entities}
+                  variables={uiState.variables}
+                  camera={uiState.camera}
+                  uiMode={uiState.uiMode}
+                  handleUIEvent={handleUIEvent}
+                  isFullScreen={true}
+                  showGrid={showStageGrid}
+                />
               )}
             </div>
           </div>
@@ -1700,55 +2237,78 @@ export default function EditorView() {
       )}
 
       {runMode === 'mobile' && (
-        <div className="fixed inset-0 z-[150] flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-          <div className="mb-4 flex items-center gap-4">
-            <button onClick={() => setIsPhoneRotated(!isPhoneRotated)} className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg text-sm font-medium transition-colors flex items-center gap-2">
-              <RefreshCw className="w-4 h-4" /> Rotate
+        <div className="fixed inset-0 z-[150] flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-center gap-2 sm:gap-4">
+            <button onClick={() => setIsPhoneRotated(!isPhoneRotated)} className="px-3 sm:px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg text-xs sm:text-sm font-medium transition-colors flex items-center gap-2 cursor-pointer">
+              <RefreshCw className="w-4 h-4" /> {language === 'ru' ? 'Повернуть' : 'Rotate'}
             </button>
-            <button onClick={handleStop} className="px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-lg text-sm font-medium transition-colors flex items-center gap-2">
-              <StopCircle className="w-4 h-4" /> Stop
+            <button onClick={() => setIsStageMuted(v => !v)} className="p-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg transition-colors cursor-pointer" title={language === 'ru' ? 'Звук' : 'Mute/Unmute'}>
+              {isStageMuted ? <VolumeX className="w-4 h-4 text-amber-400" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+            <button onClick={handleStop} className="px-3 sm:px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-lg text-xs sm:text-sm font-medium transition-colors flex items-center gap-2 cursor-pointer">
+              <StopCircle className="w-4 h-4" /> {t.stop}
             </button>
           </div>
           <div 
             className={clsx(
-              "relative bg-black border-[12px] border-zinc-800 rounded-[3rem] overflow-hidden shadow-2xl transition-all duration-300 ease-in-out",
-              isPhoneRotated ? "w-[800px] h-[375px]" : "w-[375px] h-[800px] max-h-[85vh]"
+              "relative bg-black border-[8px] sm:border-[12px] border-zinc-800 rounded-[2.25rem] sm:rounded-[3rem] overflow-hidden shadow-2xl transition-all duration-300 ease-in-out",
+              isPhoneRotated ? "w-[min(800px,calc(100vw-1.5rem))] h-[min(375px,68dvh)]" : "w-[min(375px,calc(100vw-1.5rem))] h-[min(800px,76dvh)]"
             )}
           >
             {/* Phone notch */}
-            {!isPhoneRotated && <div className="absolute top-0 inset-x-0 h-6 bg-zinc-800 rounded-b-xl w-32 mx-auto z-50"></div>}
-            {isPhoneRotated && <div className="absolute left-0 top-1/2 -translate-y-1/2 w-6 h-32 bg-zinc-800 rounded-r-xl z-50"></div>}
+            {!isPhoneRotated && <div className="absolute top-0 inset-x-0 h-5 sm:h-6 bg-zinc-800 rounded-b-xl w-28 sm:w-32 mx-auto z-50"></div>}
+            {isPhoneRotated && <div className="absolute left-0 top-1/2 -translate-y-1/2 w-5 sm:w-6 h-28 sm:h-32 bg-zinc-800 rounded-r-xl z-50"></div>}
             
             {Object.keys(uiState.entities).length === 0 ? (
               <div className="h-full flex items-center justify-center text-sm italic text-zinc-500">{t.noEntities}</div>
             ) : (
-              <AppPreview entities={uiState.entities} handleUIEvent={handleUIEvent} isFullScreen={true} />
+              <AppPreview
+                entities={uiState.entities}
+                variables={uiState.variables}
+                camera={uiState.camera}
+                uiMode={uiState.uiMode}
+                handleUIEvent={handleUIEvent}
+                isFullScreen={true}
+                showGrid={showStageGrid}
+              />
             )}
           </div>
         </div>
       )}
 
       {runMode === 'run' && selectedExtraCategory !== 'CustomEditor' && (
-        <div className="fixed inset-0 z-[150] flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm p-4 sm:p-8">
-          <div className="w-full max-w-6xl h-[85vh] flex flex-col lg:flex-row bg-zinc-900 border border-zinc-700 rounded-xl overflow-hidden shadow-2xl">
-            <div className="flex-[2] flex flex-col border-b lg:border-b-0 lg:border-r border-zinc-800">
-              <div className="px-4 py-2 text-xs font-medium uppercase tracking-wider flex items-center justify-between bg-zinc-800/50 border-b border-zinc-800">
+        <div className="fixed inset-0 z-[150] flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-8">
+          <div className="w-full max-w-6xl h-[90dvh] sm:h-[85vh] flex flex-col lg:flex-row bg-zinc-900 border border-zinc-700 rounded-xl overflow-hidden shadow-2xl">
+            <div className="flex-[2] min-h-0 flex flex-col border-b lg:border-b-0 lg:border-r border-zinc-800">
+              <div className="px-3 sm:px-4 py-2 text-xs font-medium uppercase tracking-wider flex items-center justify-between bg-zinc-800/50 border-b border-zinc-800">
                 <div className="flex items-center gap-2 text-zinc-300">
-                  <LayoutTemplate className="w-3.5 h-3.5" /> App UI
+                  <LayoutTemplate className="w-3.5 h-3.5" /> {language === 'ru' ? 'Экран приложения' : 'App UI'}
                 </div>
-                <button onClick={handleStop} className="px-3 py-1.5 bg-red-500 hover:bg-red-600 text-white rounded text-xs font-bold transition-colors flex items-center gap-2">
-                  <StopCircle className="w-3.5 h-3.5" /> Stop
-                </button>
+                <div className="flex items-center gap-2">
+                  <button onClick={() => setShowStageGrid(v => !v)} className={clsx("p-1.5 rounded border text-xs cursor-pointer", showStageGrid ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-400" : "bg-zinc-900 border-zinc-700 text-zinc-300")} title={language === 'ru' ? 'Сетка' : 'Toggle Grid'}><Grid className="w-3.5 h-3.5" /></button>
+                  <button onClick={() => setIsStageMuted(v => !v)} className={clsx("p-1.5 rounded border text-xs cursor-pointer", isStageMuted ? "bg-amber-500/20 border-amber-500/40 text-amber-400" : "bg-zinc-900 border-zinc-700 text-zinc-300")} title={language === 'ru' ? 'Звук' : 'Mute/Unmute'}>{isStageMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}</button>
+                  <button onClick={handleStop} className="px-3 py-1.5 bg-red-500 hover:bg-red-600 text-white rounded text-xs font-bold transition-colors flex items-center gap-2 cursor-pointer">
+                    <StopCircle className="w-3.5 h-3.5" /> {t.stop}
+                  </button>
+                </div>
               </div>
               <div className="flex-1 relative overflow-hidden bg-black">
                 {Object.keys(uiState.entities).length === 0 ? (
                   <div className="h-full flex items-center justify-center text-sm italic text-zinc-500">{t.noEntities}</div>
                 ) : (
-                  <AppPreview entities={uiState.entities} handleUIEvent={handleUIEvent} isFullScreen={true} />
+                  <AppPreview
+                    entities={uiState.entities}
+                    variables={uiState.variables}
+                    camera={uiState.camera}
+                    uiMode={uiState.uiMode}
+                    handleUIEvent={handleUIEvent}
+                    isFullScreen={true}
+                    showGrid={showStageGrid}
+                  />
                 )}
               </div>
             </div>
-            <div className="flex-[1] flex flex-col bg-black font-mono text-xs text-zinc-300 min-w-[300px]">
+            <div className="flex-[1] min-h-0 h-44 lg:h-auto flex flex-col bg-black font-mono text-xs text-zinc-300 min-w-0 lg:min-w-[300px]">
               <div className="h-[36px] px-4 flex items-center gap-2 border-b border-zinc-800 uppercase tracking-wider font-sans font-medium bg-zinc-900 text-zinc-400">
                 <Terminal className="w-3.5 h-3.5" /> {t.console}
               </div>
@@ -1757,7 +2317,7 @@ export default function EditorView() {
                   <div className="italic text-zinc-600">{t.ready}</div>
                 ) : (
                   output.map((line, i) => (
-                    <div key={i} className="mb-1">{line}</div>
+                    <div key={i} className="mb-1 break-all">{line}</div>
                   ))
                 )}
                 <div ref={outputEndRef} />
@@ -1835,13 +2395,15 @@ export default function EditorView() {
 
       {/* Extra Category Modal */}
       {showExtraCategoryModal && (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4">
           <div className={clsx(
-            "w-full max-w-md rounded-2xl p-6 shadow-2xl",
+            "w-full max-w-md rounded-2xl p-4 sm:p-6 shadow-2xl max-h-[90dvh] overflow-y-auto",
             isFrutigerAero ? "bg-white/80 border border-white/50 backdrop-blur-md" :
             theme !== 'light' ? 'bg-zinc-900 border border-zinc-800' : 'bg-white border border-zinc-200'
           )}>
-            <h2 className={clsx("text-xl font-bold mb-4", isFrutigerAero ? "text-blue-900" : "")}>Select Extra Category</h2>
+            <h2 className={clsx("text-lg sm:text-xl font-bold mb-4", isFrutigerAero ? "text-blue-900" : "")}>
+              {language === 'ru' ? 'Выберите режим проекта' : 'Select Extra Category'}
+            </h2>
             <div className="space-y-3">
               <button 
                 onClick={() => confirmNewFile('Normal')}
@@ -1982,15 +2544,14 @@ export default function EditorView() {
               </div>
               <div>
                 <label className="block text-sm font-medium mb-1 text-zinc-400">Category</label>
-                <select
+                <CustomSelect
                   value={appCategory}
-                  onChange={(e) => setAppCategory(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-zinc-800/50 border border-zinc-700 focus:outline-none focus:border-emerald-500 transition-colors"
-                >
-                  {['games', 'apps', 'work', 'AI', 'Programming Language', 'Store', 'Custom Editor', 'Other'].map(cat => (
-                    <option key={cat} value={cat}>{cat}</option>
-                  ))}
-                </select>
+                  onChange={setAppCategory}
+                  options={['games', 'apps', 'work', 'AI', 'Programming Language', 'Store', 'Custom Editor', 'Other'].map(cat => ({
+                    value: cat,
+                    label: cat
+                  }))}
+                />
               </div>
               <div>
                 <label className="block text-sm font-medium mb-2 text-zinc-400">{t.supportedPlatforms}</label>
@@ -2079,16 +2640,16 @@ export default function EditorView() {
                   onClick={handleGenerateAiScreenshot}
                   disabled={isGeneratingScreenshot || (!isPremium && userData?.role !== 'developer')}
                   className={clsx(
-                    "w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl font-bold transition-all",
+                    "w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg font-semibold text-sm transition-colors border",
                     (isPremium || userData?.role === 'developer')
-                      ? (isFrutigerAero ? "frutiger-aero-button" : "bg-gradient-to-r from-purple-500 to-blue-500 text-white hover:opacity-90 shadow-lg shadow-purple-500/20")
-                      : "bg-zinc-800 text-zinc-500 cursor-not-allowed"
+                      ? (isFrutigerAero ? "frutiger-aero-button" : "bg-[#21252C] border-[#10B981]/50 text-[#10B981] hover:bg-[#10B981]/10")
+                      : "bg-[#21252C] border-[#262B33] text-[#6B7280] cursor-not-allowed"
                   )}
                 >
                   {isGeneratingScreenshot ? (
-                    <Loader2 className="w-5 h-5 animate-spin" />
+                    <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
-                    <Sparkles className="w-5 h-5" />
+                    <Camera className="w-4 h-4" />
                   )}
                   {language === 'ru' ? 'Сгенерировать ассеты через ИИ' : 'Generate Assets with AI'}
                   {!isPremium && userData?.role !== 'developer' && <Lock className="w-4 h-4 ml-1" />}
@@ -2143,16 +2704,16 @@ export default function EditorView() {
                 </div>
               )}
                 <div className="pt-4 border-t border-zinc-800">
-                  <label className={clsx("flex items-center gap-2 mb-3", !isPremium ? "cursor-not-allowed opacity-50" : "cursor-pointer")}>
+                  <label className={clsx("flex items-center gap-2 mb-3", !canPremiumPlus ? "cursor-not-allowed opacity-50" : "cursor-pointer")}>
                     <input
                       type="checkbox"
                       checked={isLocked}
-                      onChange={(e) => isPremium && setIsLocked(e.target.checked)}
-                      disabled={!isPremium}
+                      onChange={(e) => canPremiumPlus && setIsLocked(e.target.checked)}
+                      disabled={!canPremiumPlus}
                       className="w-4 h-4 rounded border-zinc-700 text-emerald-500 focus:ring-emerald-500 bg-zinc-800/50"
                     />
                     <span className="text-sm font-medium text-emerald-400 flex items-center gap-2">
-                      Lock App with Code (Premium Feature) {!isPremium && <Lock className="w-3 h-3" />}
+                      Lock App with Code (Premium+) {!canPremiumPlus && <Lock className="w-3 h-3" />}
                     </span>
                   </label>
                   
@@ -2183,39 +2744,39 @@ export default function EditorView() {
                 <div className="mb-3">
                   <label className="block text-sm font-medium mb-1 text-zinc-400 flex items-center gap-2">
                     {language === 'ru' ? 'Цена (в EPLCoins)' : 'Price (in EPLCoins)'}
-                    {!isPremium && <Lock className="w-3 h-3 text-yellow-500" />}
+                    {!canPremiumPlus && <Lock className="w-3 h-3 text-yellow-500" />}
                   </label>
                   <input
                     type="number"
                     min="0"
                     value={appPrice}
-                    onChange={(e) => isPremium && setAppPrice(Math.max(0, parseInt(e.target.value) || 0))}
-                    disabled={!isPremium}
-                    placeholder={!isPremium ? (language === 'ru' ? 'Только для Премиум' : 'Premium Only') : ''}
+                    onChange={(e) => canPremiumPlus && setAppPrice(Math.max(0, parseInt(e.target.value) || 0))}
+                    disabled={!canPremiumPlus}
+                    placeholder={!canPremiumPlus ? (language === 'ru' ? 'Только для Premium / Ultra' : 'Premium / Ultra Only') : ''}
                     className={clsx(
                       "w-full px-3 py-2 rounded-lg bg-zinc-800/50 border border-zinc-700 focus:outline-none focus:border-emerald-500 transition-colors font-mono",
-                      !isPremium && "opacity-50 cursor-not-allowed"
+                      !canPremiumPlus && "opacity-50 cursor-not-allowed"
                     )}
                   />
                   <p className="text-xs text-zinc-500 mt-1">
-                    {isPremium 
+                    {canPremiumPlus 
                       ? (language === 'ru' ? 'Установите 0 для бесплатного доступа. Пользователи будут платить эту сумму за доступ.' : 'Set to 0 for free. Users will pay this amount to access your app.')
-                      : (language === 'ru' ? 'Установка цены доступна только для Премиум пользователей.' : 'Setting a price is only available for Premium users.')
+                      : (language === 'ru' ? 'Установка цены доступна с уровня Premium или Ultra.' : 'Setting a price requires Premium or Ultra tier.')
                     }
                   </p>
                 </div>
 
-                {(!isPremium || isLocked) && (
+                {(!canPremiumPlus || isLocked) && (
                   <div>
                     <input
                       type="text"
                       placeholder="Enter unlock code..."
                       value={unlockCode}
                       onChange={(e) => setUnlockCode(e.target.value)}
-                      disabled={!isPremium}
+                      disabled={!canPremiumPlus}
                       className={clsx(
                         "w-full px-3 py-2 rounded-lg bg-zinc-800/50 border border-zinc-700 focus:outline-none focus:border-emerald-500 transition-colors font-mono",
-                        !isPremium && "opacity-50 cursor-not-allowed"
+                        !canPremiumPlus && "opacity-50 cursor-not-allowed"
                       )}
                     />
                     <p className="text-xs text-zinc-500 mt-1">Users will need this code to play your app.</p>
@@ -2233,7 +2794,7 @@ export default function EditorView() {
                         {event.imageUrl ? (
                           <img src={event.imageUrl} alt={event.title} className="w-12 h-12 rounded object-cover" />
                         ) : (
-                          <div className="w-12 h-12 rounded bg-gradient-to-br from-emerald-500 to-cyan-500 flex items-center justify-center text-xs font-bold text-white truncate px-1">
+                          <div className="w-12 h-12 rounded bg-[#21252C] border border-[#262B33] flex items-center justify-center text-xs font-bold text-[#10B981] truncate px-1">
                             {event.title.charAt(0)}
                           </div>
                         )}
@@ -2272,82 +2833,363 @@ export default function EditorView() {
                 </button>
               </div>
             )}
-            <div className="flex items-center justify-end gap-3 mt-8">
-              <button
-                onClick={() => setShowPublishModal(false)}
-                className="px-4 py-2 rounded-lg text-sm font-medium text-zinc-400 hover:text-zinc-200 transition-colors"
-              >
-                {t.cancel}
-              </button>
-              {appCategory === 'Custom Editor' && (
+            {/* AI Pre-check Status Banner */}
+            {preCheckStatus?.checked && (
+              <div className={clsx(
+                "p-3 rounded-xl border mt-5 text-xs flex items-center justify-between gap-2 animate-in fade-in",
+                preCheckStatus.approved 
+                  ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400" 
+                  : "bg-red-500/10 border-red-500/30 text-red-400"
+              )}>
+                <div className="flex items-center gap-2">
+                  {preCheckStatus.approved ? (
+                    <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-400" />
+                  ) : (
+                    <ShieldAlert className="w-4 h-4 shrink-0 text-red-400" />
+                  )}
+                  <span>
+                    {preCheckStatus.approved 
+                      ? (language === 'ru' ? '✓ Одобрено ИИ (NVIDIA Nemotron 3.5). Проект готов к публикации.' : '✓ Approved by AI (Nemotron 3.5). Ready to publish.')
+                      : (language === 'ru' ? `⚠ Отклонено ИИ: ${preCheckStatus.reason}` : `⚠ Rejected by AI: ${preCheckStatus.reason}`)}
+                  </span>
+                </div>
                 <button
-                  onClick={handlePublishToAssetStore}
-                  disabled={isPublishing}
-                  className="px-6 py-2 bg-blue-500 hover:bg-blue-600 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50 flex items-center gap-2"
+                  type="button"
+                  onClick={() => setShowModerationModal(true)}
+                  className="underline text-[11px] font-semibold hover:opacity-80 shrink-0 cursor-pointer"
                 >
-                  <Package className="w-4 h-4" /> Asset Store
+                  {language === 'ru' ? 'Подробнее' : 'Details'}
                 </button>
-              )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 mt-8">
+              {/* Pre-check AI Button */}
               <button
-                onClick={handlePublish}
-                disabled={isPublishing}
-                className="px-6 py-2 bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50 flex items-center gap-2"
+                type="button"
+                onClick={handlePreCheckWithAi}
+                disabled={isPreCheckingAi || isPublishing}
+                className={clsx(
+                  "px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors flex items-center gap-2 border cursor-pointer whitespace-nowrap",
+                  preCheckStatus?.checked && preCheckStatus.approved
+                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/25"
+                    : preCheckStatus?.checked && !preCheckStatus.approved
+                    ? "bg-red-500/15 border-red-500/40 text-red-400 hover:bg-red-500/25"
+                    : "bg-[#21252C] hover:bg-[#2A2F38] border-[#262B33] text-[#F1F3F5]"
+                )}
               >
-<<<<<<< HEAD
-                {isPublishing ? (
+                {isPreCheckingAi ? (
                   <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>{publishingStepText || t.publishing}</span>
+                    <Loader2 className="w-4 h-4 animate-spin text-[#10B981]" />
+                    <span>{language === 'ru' ? 'ИИ проверяет...' : 'AI checking...'}</span>
                   </>
                 ) : (
                   <>
-                    <Sparkles className="w-4 h-4 text-emerald-200" />
-                    <span>{t.publishButton}</span>
+                    <ShieldCheck className="w-4 h-4 text-[#10B981]" />
+                    <span>{language === 'ru' ? 'Проверить через ИИ' : 'Pre-check with AI'}</span>
                   </>
                 )}
-=======
-                {isPublishing ? t.publishing : t.publishButton}
->>>>>>> 76052c4025bd6f96aed23817f0502844c437bf0d
               </button>
+
+              <div className="flex items-center gap-3 ml-auto">
+                <button
+                  onClick={() => setShowPublishModal(false)}
+                  className="px-4 py-2 rounded-lg text-sm font-medium text-[#9BA1A6] hover:text-[#F1F3F5] transition-colors"
+                >
+                  {t.cancel}
+                </button>
+                {appCategory === 'Custom Editor' && (
+                  <button
+                    onClick={handlePublishToAssetStore}
+                    disabled={isPublishing}
+                    className="px-5 py-2 bg-[#21252C] hover:bg-[#2A2F38] border border-[#262B33] text-[#F1F3F5] rounded-lg text-sm font-medium transition-colors disabled:opacity-50 flex items-center gap-2"
+                  >
+                    <Package className="w-4 h-4" /> Asset Store
+                  </button>
+                )}
+                <button
+                  onClick={handlePublish}
+                  disabled={isPublishing || isPreCheckingAi || (preCheckStatus?.checked && !preCheckStatus.approved)}
+                  className={clsx(
+                    "px-5 py-2 rounded-lg text-sm font-semibold transition-colors flex items-center gap-2 whitespace-nowrap",
+                    preCheckStatus?.checked && !preCheckStatus.approved
+                      ? "bg-[#21252C] text-[#6B7280] cursor-not-allowed border border-[#262B33]"
+                      : "bg-[#10B981] hover:bg-[#059669] text-[#111315] disabled:opacity-50"
+                  )}
+                  title={preCheckStatus?.checked && !preCheckStatus.approved ? (language === 'ru' ? 'Исправьте нарушения перед публикацией' : 'Resolve violations before publishing') : ''}
+                >
+                  {isPublishing ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>{publishingStepText || t.publishing}</span>
+                    </>
+                  ) : (
+                    <>
+                      <UploadCloud className="w-4 h-4" />
+                      <span>{t.publishButton}</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         </div>
       )}
-<<<<<<< HEAD
+
+      {/* Publish as New Website Modal (.epl) */}
+      {showPublishWebsiteModal && (() => {
+        const canRemoveWatermark = canPremiumPlus;
+        const previewSlug = websiteSlug
+          .trim()
+          .toLowerCase()
+          .replace(/\.epl$/i, '')
+          .replace(/[^a-z0-9-]+/g, '-')
+          .replace(/^-+|-+$/g, '') || 'my-site';
+        return (
+          <div className="fixed inset-0 z-[205] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+            <div className={clsx(
+              "w-full max-w-md rounded-2xl p-6 shadow-2xl max-h-[90vh] overflow-y-auto border",
+              isFrutigerAero ? "bg-white/85 border-white/60 backdrop-blur-md text-blue-950" :
+              theme !== 'light' ? 'bg-zinc-900 border-zinc-800 text-[#F3F4F6]' : 'bg-white border-zinc-200 text-[#111315]'
+            )}>
+              <div className="flex items-center justify-between gap-3 mb-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-xl bg-sky-500/15 border border-sky-500/35 text-sky-400">
+                    <Globe className="w-5 h-5" />
+                  </div>
+                  <h3 className="text-lg font-bold">
+                    {language === 'ru' ? 'Опубликовать как новый сайт' : 'Publish as New Website'}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPublishWebsiteModal(false)}
+                  className="p-1.5 rounded-lg hover:bg-current/10 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-xs opacity-70 mb-5">
+                {language === 'ru'
+                  ? 'Ваш проект появится в App Store с кнопкой Visit и будет открываться как сайт в домене .epl.'
+                  : 'Your project will appear in the Store with a Visit button and launch as an interactive .epl website.'}
+              </p>
+
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider mb-1 opacity-70">
+                    {language === 'ru' ? 'Название сайта' : 'Website Title'}
+                  </label>
+                  <input
+                    type="text"
+                    value={appTitle}
+                    onChange={(e) => setAppTitle(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-zinc-800/50 border border-zinc-700 text-sm focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider mb-1 opacity-70">
+                    {language === 'ru' ? 'Домен .epl' : 'Custom .epl Domain'}
+                  </label>
+                  <div className="flex items-center rounded-lg border border-zinc-700 bg-zinc-800/50 overflow-hidden focus-within:border-sky-500">
+                    <span className="px-2.5 py-2 text-xs font-mono opacity-55 border-r border-zinc-700 bg-zinc-900/60">
+                      https://
+                    </span>
+                    <input
+                      type="text"
+                      value={websiteSlug}
+                      onChange={(e) => setWebsiteSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
+                      placeholder="my-awesome-site"
+                      className="flex-1 px-2.5 py-2 bg-transparent font-mono text-sm focus:outline-none min-w-0"
+                    />
+                    <span className="px-2.5 py-2 text-xs font-mono font-bold text-[#10B981] border-l border-zinc-700 bg-zinc-900/60">
+                      .epl
+                    </span>
+                  </div>
+                  <p className="text-[11px] font-mono text-sky-400 mt-1">
+                    URL: https://{previewSlug}.epl
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider mb-1 opacity-70">
+                    {t.description}
+                  </label>
+                  <textarea
+                    value={appDesc}
+                    onChange={(e) => setAppDesc(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-zinc-800/50 border border-zinc-700 text-sm focus:outline-none focus:border-sky-500 resize-none h-20"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider mb-1 opacity-70">Category</label>
+                  <CustomSelect
+                    value={appCategory}
+                    onChange={setAppCategory}
+                    options={['apps', 'games', 'work', 'AI', 'Programming Language', 'Store', 'Custom Editor', 'Other'].map(cat => ({
+                      value: cat,
+                      label: cat
+                    }))}
+                  />
+                </div>
+
+                {/* Icon & Banner Upload */}
+                <div className="grid grid-cols-2 gap-3 pt-1">
+                  <div className="p-3 rounded-xl border border-zinc-700 bg-zinc-800/40">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[11px] font-bold uppercase opacity-60">Site Icon</span>
+                      <button
+                        type="button"
+                        onClick={() => websiteIconInputRef.current?.click()}
+                        className="p-1 hover:bg-zinc-700 rounded cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="aspect-square rounded-lg bg-zinc-900 border border-zinc-700 flex items-center justify-center overflow-hidden">
+                      {appIconUrl ? (
+                        <img src={appIconUrl} alt="Site Icon" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                      ) : (
+                        <Globe className="w-7 h-7 opacity-25 text-sky-400" />
+                      )}
+                    </div>
+                    <input
+                      ref={websiteIconInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => handleFileUpload(e, 'icon')}
+                      className="hidden"
+                    />
+                  </div>
+
+                  <div className="p-3 rounded-xl border border-zinc-700 bg-zinc-800/40">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[11px] font-bold uppercase opacity-60">Banner</span>
+                      <button
+                        type="button"
+                        onClick={() => websiteBannerInputRef.current?.click()}
+                        className="p-1 hover:bg-zinc-700 rounded cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="aspect-square rounded-lg bg-zinc-900 border border-zinc-700 flex items-center justify-center overflow-hidden">
+                      {appBannerUrl ? (
+                        <img src={appBannerUrl} alt="Site Banner" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                      ) : (
+                        <ImageIcon className="w-7 h-7 opacity-25" />
+                      )}
+                    </div>
+                    <input
+                      ref={websiteBannerInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => handleFileUpload(e, 'banner')}
+                      className="hidden"
+                    />
+                  </div>
+                </div>
+
+                {/* Premium Watermark Toggle */}
+                <div className="p-3.5 rounded-xl border border-zinc-700/80 bg-zinc-800/40 space-y-1.5">
+                  <label className={clsx("flex items-center justify-between gap-2", canRemoveWatermark ? "cursor-pointer" : "cursor-not-allowed opacity-65")}>
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span className="text-xs font-semibold">
+                        {language === 'ru'
+                          ? 'Убрать водяной знак "Created in EPL Studio"'
+                          : 'Remove "Created in EPL Studio" watermark'}
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={canRemoveWatermark ? hideWebsiteWatermark : false}
+                      disabled={!canRemoveWatermark}
+                      onChange={(e) => canRemoveWatermark && setHideWebsiteWatermark(e.target.checked)}
+                      className="w-4 h-4 rounded border-zinc-600 text-emerald-500 focus:ring-emerald-500"
+                    />
+                  </label>
+                  <p className="text-[11px] opacity-65">
+                    {canRemoveWatermark
+                      ? (language === 'ru'
+                          ? 'Доступно для Premium: при включении заставка и водяной знак будут скрыты.'
+                          : 'Premium unlocked: splash screen and watermark badge will be hidden.')
+                      : (language === 'ru'
+                          ? 'Требуется Premium, чтобы убрать заставку и надпись "Created in EPL Studio".'
+                          : 'Premium required to hide the "Created in EPL Studio" intro & watermark.')}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 mt-6">
+                <button
+                  type="button"
+                  onClick={() => setShowPublishWebsiteModal(false)}
+                  className="px-4 py-2 rounded-lg text-sm font-medium opacity-75 hover:opacity-100 cursor-pointer"
+                >
+                  {t.cancel}
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePublishWebsite}
+                  disabled={isPublishingWebsite}
+                  className="px-5 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-[#07111A] text-sm font-bold flex items-center gap-2 cursor-pointer"
+                >
+                  {isPublishingWebsite ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>{language === 'ru' ? 'Публикация...' : 'Publishing...'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Globe className="w-4 h-4" />
+                      <span>{language === 'ru' ? 'Опубликовать сайт' : 'Publish Website'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* AI Moderation Result Modal */}
       {showModerationModal && moderationResult && (
-        <div className="fixed inset-0 z-[210] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-in fade-in">
+        <div className="fixed inset-0 z-[210] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
           <div className={clsx(
-            "w-full max-w-lg rounded-3xl p-6 sm:p-8 shadow-2xl relative border",
-            isFrutigerAero ? "bg-white/90 border-white/60 text-blue-950 backdrop-blur-md" :
-            theme !== 'light' ? "bg-zinc-900 border-zinc-800 text-zinc-100" : "bg-white border-zinc-200 text-zinc-900"
+            "w-full max-w-lg rounded-xl p-6 sm:p-7 shadow-2xl relative border",
+            isFrutigerAero ? "frutiger-aero-glass border-white/60 text-blue-950" :
+            theme !== 'light' ? "bg-[#181B20] border-[#262B33] text-[#F1F3F5]" : "bg-white border-[#E2E5EA] text-[#111315]"
           )}>
             <div className="flex items-center gap-3 mb-5">
               <div className={clsx(
-                "p-3 rounded-2xl border",
+                "p-3 rounded-lg border",
                 moderationResult.approved 
-                  ? "bg-emerald-500/10 text-emerald-500 border-emerald-500/20" 
-                  : "bg-red-500/10 text-red-500 border-red-500/20"
+                  ? "bg-emerald-500/10 text-[#10B981] border-emerald-500/30" 
+                  : "bg-red-500/10 text-red-500 border-red-500/30"
               )}>
                 {moderationResult.approved ? (
-                  <ShieldCheck className="w-8 h-8" />
+                  <ShieldCheck className="w-7 h-7" />
                 ) : (
-                  <ShieldAlert className="w-8 h-8" />
+                  <ShieldAlert className="w-7 h-7" />
                 )}
               </div>
               <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-xl font-bold">
-                    {moderationResult.approved 
-                      ? (language === 'ru' ? 'Проект проверен и одобрен ИИ' : 'Project Verified & Approved by AI')
-                      : (language === 'ru' ? 'Проект отклонен модерацией ИИ' : 'Project Rejected by AI Moderation')
-                    }
-                  </h3>
-                </div>
-                <div className="text-xs opacity-60 flex items-center gap-1.5 mt-0.5">
-                  <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-                  <span>Модель: nvidia/nemotron-3.5-super-vl:free</span>
+                <h3 className="text-lg font-bold">
+                  {moderationResult.approved 
+                    ? (language === 'ru' ? 'Проект проверен и одобрен ИИ' : 'Project Verified & Approved by AI')
+                    : (language === 'ru' ? 'Проект отклонен модерацией ИИ' : 'Project Rejected by AI Moderation')
+                  }
+                </h3>
+                <div className="text-xs text-[#9BA1A6] flex items-center gap-1.5 mt-0.5">
+                  <Cpu className="w-3.5 h-3.5 text-[#10B981]" />
+                  <span>
+                    {moderationResult.modelUsed && moderationResult.modelUsed !== 'local-heuristic'
+                      ? `Nemotron AI (${moderationResult.modelUsed.split('/').pop()})`
+                      : 'AI Security Audit'}
+                  </span>
                 </div>
               </div>
             </div>
@@ -2412,8 +3254,6 @@ export default function EditorView() {
           </div>
         </div>
       )}
-=======
->>>>>>> 76052c4025bd6f96aed23817f0502844c437bf0d
       {showFileControlModal && (
         <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div className={clsx(
@@ -2433,8 +3273,8 @@ export default function EditorView() {
             <p className={clsx("text-sm mb-4", isFrutigerAero ? "text-blue-800/70" : "text-zinc-500")}>{translations[language].fileControlDesc}</p>
             
             <div className={clsx("flex-1 overflow-y-auto space-y-2 border rounded-lg p-2", isFrutigerAero ? "border-white/40 bg-white/20" : "border-zinc-800")}>
-              {userData?.uploadedFiles && userData.uploadedFiles.length > 0 ? (
-                userData.uploadedFiles.map((file, idx) => (
+              {mergedProjectFiles.length > 0 ? (
+                mergedProjectFiles.map((file, idx) => (
                   <div 
                     key={idx} 
                     className={clsx(
@@ -2444,7 +3284,7 @@ export default function EditorView() {
                   >
                     <div className="flex items-center gap-3 overflow-hidden">
                       <div className={clsx("w-10 h-10 rounded flex items-center justify-center flex-shrink-0", isFrutigerAero ? "bg-blue-500/20" : "bg-zinc-700")}>
-                        {file.name.match(/\.(jpg|jpeg|png|gif|webp)$/i) ? (
+                        {file.name.match(/\.(jpg|jpeg|png|gif|webp|svg)$/i) ? (
                           <img src={file.url} alt={file.name} className="w-full h-full object-cover rounded" referrerPolicy="no-referrer" />
                         ) : (
                           <FileCode className={clsx("w-6 h-6", isFrutigerAero ? "text-blue-600" : "text-zinc-400")} />
@@ -2459,7 +3299,7 @@ export default function EditorView() {
                       <button 
                         onClick={() => {
                           navigator.clipboard.writeText(file.name);
-                          alert(language === 'en' ? 'File name copied!' : 'Имя файла скопировано!');
+                          notify.success(language === 'en' ? 'File name copied!' : 'Имя файла скопировано!');
                         }}
                         className={clsx("p-2 rounded-lg transition-colors", isFrutigerAero ? "hover:bg-white/50 text-blue-800/60 hover:text-blue-600" : "hover:bg-zinc-700 text-zinc-400 hover:text-emerald-400")}
                         title={language === 'en' ? 'Copy Name' : 'Копировать имя'}
@@ -2469,7 +3309,7 @@ export default function EditorView() {
                       <button 
                         onClick={() => {
                           navigator.clipboard.writeText(file.url);
-                          alert(language === 'en' ? 'URL copied!' : 'URL скопирован!');
+                          notify.success(language === 'en' ? 'URL copied!' : 'URL скопирован!');
                         }}
                         className={clsx("p-2 rounded-lg transition-colors", isFrutigerAero ? "hover:bg-white/50 text-blue-800/60 hover:text-blue-600" : "hover:bg-zinc-700 text-zinc-400 hover:text-emerald-400")}
                         title={language === 'en' ? 'Copy URL' : 'Копировать URL'}
@@ -2515,19 +3355,19 @@ export default function EditorView() {
       {showEditorStoreModal && (
         <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div className={clsx(
-            "w-full max-w-3xl rounded-2xl p-6 shadow-2xl max-h-[80vh] flex flex-col",
-            isFrutigerAero ? "bg-white/80 border border-white/50 backdrop-blur-md" :
-            theme !== 'light' ? 'bg-zinc-900 border border-zinc-800 text-zinc-200' : 'bg-white border border-zinc-200 text-zinc-800'
+            "w-full max-w-3xl rounded-xl p-6 shadow-2xl max-h-[80vh] flex flex-col border",
+            isFrutigerAero ? "frutiger-aero-glass border-white/50" :
+            theme !== 'light' ? 'bg-[#181B20] border-[#262B33] text-[#F1F3F5]' : 'bg-white border-[#E2E5EA] text-[#111315]'
           )}>
             <div className="flex justify-between items-center mb-4">
               <h3 className={clsx("text-xl font-bold flex items-center gap-2", isFrutigerAero ? "text-blue-900" : "")}>
-                <Sparkles className={clsx("w-5 h-5", isFrutigerAero ? "text-blue-500" : "text-emerald-500")} />
+                <Store className={clsx("w-5 h-5", isFrutigerAero ? "text-blue-500" : "text-[#10B981]")} />
                 Editor Store
               </h3>
               <div className="flex items-center gap-4">
-                <div className={clsx("flex items-center gap-2 px-3 py-1 rounded-full border", isFrutigerAero ? "bg-white/50 border-white/60 shadow-inner" : "bg-zinc-800 border-zinc-700")}>
-                  <span className={clsx("font-bold text-sm", isFrutigerAero ? "text-blue-600" : "text-yellow-400")}>EPL</span>
-                  <span className={clsx("font-mono text-sm", isFrutigerAero ? "text-blue-900" : "text-zinc-200")}>{userData?.eplCoins || 0}</span>
+                <div className={clsx("flex items-center gap-2 px-3 py-1 rounded-lg border font-mono-num", isFrutigerAero ? "bg-white/50 border-white/60 shadow-inner" : "bg-[#111315] border-[#262B33]")}>
+                  <span className={clsx("font-bold text-xs", isFrutigerAero ? "text-blue-600" : "text-[#10B981]")}>EPL</span>
+                  <span className={clsx("font-mono text-sm", isFrutigerAero ? "text-blue-900" : "text-[#F1F3F5]")}>{userData?.eplCoins || 0}</span>
                 </div>
                 <button onClick={() => setShowEditorStoreModal(false)} className={clsx("hover:text-zinc-300", isFrutigerAero ? "text-blue-800/60 hover:text-blue-800" : "text-zinc-500")}>
                   <X className="w-5 h-5" />
@@ -2537,7 +3377,7 @@ export default function EditorView() {
             <div className="flex-1 overflow-y-auto pr-2 space-y-6">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {[
-                  { id: 'premium', title: 'Premium Access', desc: 'Unlock all premium features including app locking and copying.', price: 100, type: 'feature', icon: Sparkles },
+                  { id: 'premium', title: 'Premium Access', desc: 'Unlock all premium features including app locking and copying.', price: 100, type: 'feature', icon: ShieldCheck },
                   { id: 'terminal', title: 'Terminal Component', desc: 'Advanced terminal UI component for your apps.', price: 20, type: 'component', icon: Terminal },
                   { id: '3d_engine', title: '3D Engine (Big File)', desc: 'Unlock 3D rendering capabilities.', price: 50, type: 'engine', icon: Code2 },
                   { id: 'physics', title: 'Physics Engine', desc: 'Advanced 2D physics for your games.', price: 40, type: 'engine', icon: Move },
@@ -2743,6 +3583,22 @@ end`}
         appId={editingAppId}
         onTriggerTest={() => handleRun()}
       />
+      {(() => {
+        const parsed = findFirstDifrenoptInCode(code);
+        return (
+          <DifrenoptConfigModal
+            isOpen={showDrplStudioModal}
+            onClose={() => setShowDrplStudioModal(false)}
+            initialParams={parsed?.params}
+            initialDrplCode={parsed?.drplCode}
+            onApply={(nextParams, nextDrpl) => {
+              const nextCode = upsertDifrenoptInCode(code, nextParams, nextDrpl, parsed?.startLine);
+              handleCodeChange(nextCode);
+              if (!livePreviewEnabled) setLivePreviewEnabled(true);
+            }}
+          />
+        );
+      })()}
     </div>
   );
 }

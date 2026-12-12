@@ -7,31 +7,16 @@ import {
   signInWithEmailAndPassword, 
   createUserWithEmailAndPassword, 
   sendPasswordResetEmail,
+  sendEmailVerification,
   updateProfile,
   signOut,
   connectAuthEmulator
 } from "firebase/auth";
-import { getFirestore, doc, updateDoc, increment, onSnapshot, getDoc, setDoc, connectFirestoreEmulator } from "firebase/firestore";
+import { getFirestore, doc, updateDoc, increment, onSnapshot, getDoc, getDocFromServer, setDoc, connectFirestoreEmulator } from "firebase/firestore";
 import { getStorage } from "firebase/storage";
-<<<<<<< HEAD
 import firebaseConfig from '../firebase-applet-config.json';
 
 import { performGoogleSignIn } from "./lib/googleAuth";
-=======
-
-import firebaseConfig from '../firebase-applet-config.json';
-
-const allowedAIStudioProjectId = 'bcjac2exvccp37f2hoi3je';
-
-let isOriginal = true;
-if (typeof window !== 'undefined') {
-  const hostname = window.location.hostname;
-  if (hostname.endsWith('.run.app') && !hostname.includes(allowedAIStudioProjectId)) {
-    console.warn("Remix detected! Redirecting database to local emulator to protect the original project.");
-    isOriginal = false;
-  }
-}
->>>>>>> 76052c4025bd6f96aed23817f0502844c437bf0d
 
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
@@ -39,52 +24,70 @@ export const auth = getAuth(app);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const storage = getStorage(app);
 
-<<<<<<< HEAD
-export const logOut = () => signOut(auth);
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
 
-export const signInWithGoogle = async () => {
-  return performGoogleSignIn();
-=======
-if (!isOriginal) {
-  // Point remixes to a non-existent local emulator so they don't affect production DB
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo: auth.currentUser?.providerData?.map((provider) => ({
+        providerId: provider.providerId,
+        email: provider.email,
+      })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+async function testConnection() {
   try {
-    connectFirestoreEmulator(db, 'localhost', 8080);
-    connectAuthEmulator(auth, 'http://localhost:9099', { disableWarnings: true });
-  } catch (e) {
-    // Ignore errors if already connected
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
   }
+}
+if (typeof window !== 'undefined') {
+  testConnection();
 }
 
 export const logOut = () => signOut(auth);
 
 export const signInWithGoogle = async () => {
-  const provider = new GoogleAuthProvider();
-  try {
-    const result = await signInWithPopup(auth, provider);
-    const user = result.user;
-    
-    // Check if user document exists, if not create it
-    const userRef = doc(db, 'users', user.uid);
-    const userSnap = await getDoc(userRef);
-    
-    if (!userSnap.exists()) {
-      await setDoc(userRef, {
-        uid: user.uid,
-        name: user.displayName || 'User',
-        email: user.email,
-        photoUrl: user.photoURL,
-        role: user.email === 'fufazada@gmail.com' ? 'developer' : 'user',
-        eplCoins: 0,
-        purchasedItems: [],
-        createdAt: new Date().toISOString()
-      });
-    }
-    
-    return { user, error: null };
-  } catch (error: any) {
-    return { user: null, error };
-  }
->>>>>>> 76052c4025bd6f96aed23817f0502844c437bf0d
+  return performGoogleSignIn();
 };
 
 export const signInWithApple = async () => {
@@ -98,16 +101,30 @@ export const signInWithApple = async () => {
     const userSnap = await getDoc(userRef);
     
     if (!userSnap.exists()) {
+      const now = new Date().toISOString();
       await setDoc(userRef, {
         uid: user.uid,
         name: user.displayName || 'User',
         email: user.email,
         photoUrl: user.photoURL,
-        role: user.email === 'fufazada@gmail.com' ? 'developer' : 'user',
+        avatarUrl: user.photoURL || '',
+        region: 'Global',
+        friends: [],
+        role: 'user',
         eplCoins: 0,
         purchasedItems: [],
-        createdAt: new Date().toISOString()
+        purchasedApps: [],
+        createdAt: now
       });
+      await setDoc(doc(db, 'users_public', user.uid), {
+        uid: user.uid,
+        name: user.displayName || 'User',
+        avatarUrl: user.photoURL || '',
+        region: 'Global',
+        eplCoins: 0,
+        role: 'user',
+        createdAt: now
+      }, { merge: true }).catch(() => {});
     }
     
     return { user, error: null };
@@ -133,16 +150,39 @@ export const signUpWithEmail = async (email: string, password: string, name: str
     if (user) {
       await updateProfile(user, { displayName: name });
       
-      // Create user document in Firestore
+      // Send verification email to enforce F-03
+      try {
+        await sendEmailVerification(user);
+      } catch (emailErr) {
+        console.warn("Could not send email verification immediately:", emailErr);
+      }
+      
+      // Create user document with baseline 'user' role only
+      const now = new Date().toISOString();
       await setDoc(doc(db, 'users', user.uid), {
         uid: user.uid,
         name: name,
         email: user.email,
-        role: user.email === 'fufazada@gmail.com' ? 'admin' : 'user',
+        avatarUrl: '',
+        region: 'Global',
+        friends: [],
+        role: 'user',
+        isPremium: false,
+        premiumExpiry: null,
         eplCoins: 0,
         purchasedItems: [],
-        createdAt: new Date().toISOString()
+        purchasedApps: [],
+        createdAt: now
       });
+      await setDoc(doc(db, 'users_public', user.uid), {
+        uid: user.uid,
+        name: name,
+        avatarUrl: '',
+        region: 'Global',
+        eplCoins: 0,
+        role: 'user',
+        createdAt: now
+      }, { merge: true }).catch(() => {});
     }
     
     return { user, error: null };
@@ -162,10 +202,20 @@ export const resetPassword = async (email: string) => {
 
 export const giveCoins = async (userId: string, amount: number) => {
   try {
-    const userRef = doc(db, 'users', userId);
-    await updateDoc(userRef, {
-      eplCoins: increment(amount)
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (auth.currentUser) {
+      const token = await auth.currentUser.getIdToken().catch(() => null);
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+    }
+    const res = await fetch('/api/admin/give-coins', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ uid: userId, amount, adminUid: auth.currentUser?.uid })
     });
+    if (!res.ok) {
+      const data = await res.json();
+      throw new Error(data.error || 'Failed to update coins');
+    }
     return { error: null };
   } catch (error: any) {
     return { error };
@@ -186,10 +236,24 @@ export const sendProjectToVerify = async (projectId: string) => {
 
 export const verifyProject = async (projectId: string) => {
   try {
-    const appRef = doc(db, 'apps', projectId);
-    await updateDoc(appRef, {
-      status: 'verified'
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (auth.currentUser) {
+      const token = await auth.currentUser.getIdToken().catch(() => null);
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+    }
+    const res = await fetch('/api/admin/manual-review', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        appId: projectId,
+        action: 'approve',
+        reviewerName: auth.currentUser?.displayName || 'Admin'
+      })
     });
+    if (!res.ok) {
+      const data = await res.json();
+      throw new Error(data.error || 'Failed to verify project');
+    }
     return { error: null };
   } catch (error: any) {
     return { error };
@@ -198,7 +262,17 @@ export const verifyProject = async (projectId: string) => {
 
 export const subscribeToUserData = (userId: string, callback: (data: any) => void) => {
   const userRef = doc(db, 'users', userId);
-  return onSnapshot(userRef, (doc) => {
-    callback({ id: doc.id, ...doc.data() });
-  });
+  return onSnapshot(
+    userRef,
+    (docSnap) => {
+      if (docSnap.exists()) {
+        callback({ id: docSnap.id, ...docSnap.data() });
+      } else {
+        callback(null);
+      }
+    },
+    (err) => {
+      console.warn('subscribeToUserData listener error:', err);
+    }
+  );
 };

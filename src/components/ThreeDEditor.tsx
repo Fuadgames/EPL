@@ -1,4 +1,4 @@
-import React, { useState, Suspense, useEffect } from 'react';
+import React, { useState, Suspense, useEffect, useRef } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls, Box, Sphere, Cylinder, useGLTF, TransformControls } from '@react-three/drei';
 import { clsx } from 'clsx';
@@ -87,10 +87,20 @@ export default function ThreeDEditor({ onSave, initialSettings }: ThreeDEditorPr
     setSelectedId(newId);
   };
 
+  const createdObjectUrlsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    return () => {
+      createdObjectUrlsRef.current.forEach(u => URL.revokeObjectURL(u));
+      createdObjectUrlsRef.current = [];
+    };
+  }, []);
+
   const handleImportModel = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
       const url = URL.createObjectURL(file);
+      createdObjectUrlsRef.current.push(url);
       const newId = Math.random().toString();
       setShapes([...shapes, {
           id: newId,
